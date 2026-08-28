@@ -1,9 +1,9 @@
 <template>
-  <div class="app-shell">
+  <div class="app-layout liquid-shell">
     <AppSidebar />
     <main class="main-area scroll-thin">
       <AppTopbar />
-      <div class="content-area content-texture">
+      <div class="content-area">
         <GlobalLoading />
         <div class="content-inner">
           <router-view v-slot="{ Component, route: currentRoute }">
@@ -24,7 +24,7 @@ import GlobalLoading from "../common/GlobalLoading.vue";
 </script>
 
 <style scoped>
-.app-shell {
+.app-layout {
   display: flex;
   height: 100vh;
   height: 100dvh;
@@ -46,16 +46,20 @@ import GlobalLoading from "../common/GlobalLoading.vue";
   position: relative;
   flex: 1;
   min-height: 0;
+  padding: 20px 4px 24px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  background-image: var(--texture);
+  background-size: 22px 22px;
+  transition: padding var(--motion-normal) var(--motion-ease);
 }
 .content-inner {
   max-width: 1320px;
   margin: 0 auto;
-  padding: 28px 32px 56px;
+  padding: 8px 28px 56px 24px;
 }
 @media (max-width: 720px) {
-  .content-inner { padding: 20px 16px 40px; }
+  .content-inner { padding: 8px 16px 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .content-area { scroll-behavior: auto; }

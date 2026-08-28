@@ -305,8 +305,12 @@ async function batchStart() {
   await refreshRuntimeStatus();
 }
 
+async function confirmStopAction({ title, message, confirmButtonText = "确认停止", danger = false }) {
+  return confirmAction({ title, message, confirmButtonText, danger });
+}
+
 async function batchStop() {
-  const confirmed = await confirmAction({
+  const confirmed = await confirmStopAction({
     title: "确认批量停止",
     message: `将停止已选择的 ${tunnelsState.tunnelSelection.length} 个 Tunnel 进程。`,
     confirmButtonText: "确认停止"

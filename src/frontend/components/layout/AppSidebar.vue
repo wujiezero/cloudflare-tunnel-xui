@@ -17,6 +17,7 @@
         :class="{ active: isActive(item.to) }"
         @click="mobileNav.close()"
       >
+        <span class="nav-indicator"></span>
         <span v-if="isActive(item.to)" class="nav-active-bg"></span>
         <el-icon class="nav-icon"><component :is="item.icon" /></el-icon>
         <span class="nav-label">{{ item.label }}</span>
@@ -36,18 +37,18 @@
 
     <div class="sidebar-footer">
       <div class="theme-switch">
-        <button type="button" class="theme-btn" :class="{ active: darkMode }" @click="setDarkMode(true)">
+        <button type="button" class="footer-btn theme-toggle" :class="{ active: darkMode }" @click="setDarkMode(true)">
           <span v-if="darkMode" class="theme-btn-bg"></span>
           <el-icon><Moon /></el-icon>
           <span>深色</span>
         </button>
-        <button type="button" class="theme-btn" :class="{ active: !darkMode }" @click="setDarkMode(false)">
+        <button type="button" class="footer-btn theme-toggle" :class="{ active: !darkMode }" @click="setDarkMode(false)">
           <span v-if="!darkMode" class="theme-btn-bg"></span>
           <el-icon><Sunny /></el-icon>
           <span>浅色</span>
         </button>
       </div>
-      <button class="logout-btn" type="button" @click="handleLogout">
+      <button class="footer-btn logout" type="button" @click="handleLogout">
         <el-icon><SwitchButton /></el-icon>
         <span>退出登录</span>
       </button>
@@ -184,7 +185,7 @@ async function handleLogout() {
   padding: 3px;
   gap: 2px;
 }
-.theme-btn {
+.theme-btn, .footer-btn.theme-toggle {
   position: relative;
   flex: 1;
   display: flex;
@@ -200,7 +201,8 @@ async function handleLogout() {
   font-size: 12px;
   font-family: inherit;
 }
-.theme-btn .el-icon, .theme-btn span:last-child { position: relative; z-index: 1; }
+.theme-btn .el-icon, .theme-btn span:last-child,
+.footer-btn.theme-toggle .el-icon, .footer-btn.theme-toggle span:last-child { position: relative; z-index: 1; }
 .theme-btn-bg {
   position: absolute;
   inset: 0;
@@ -208,9 +210,9 @@ async function handleLogout() {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-card);
 }
-.theme-btn.active { color: var(--text); }
+.theme-btn.active, .footer-btn.theme-toggle.active { color: var(--text); }
 
-.logout-btn {
+.logout-btn, .footer-btn.logout {
   width: 100%;
   display: flex;
   align-items: center;
@@ -225,7 +227,7 @@ async function handleLogout() {
   font-family: inherit;
   transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
 }
-.logout-btn:hover { color: var(--danger); border-color: var(--danger); }
+.logout-btn:hover, .footer-btn.logout:hover { color: var(--danger); border-color: var(--danger); }
 
 .nav-scrim {
   display: none;

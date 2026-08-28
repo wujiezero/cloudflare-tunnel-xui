@@ -161,14 +161,19 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.dashboard-page { gap: 14px; padding-bottom: var(--space-6); }
+.dashboard-page {
+  --dashboard-gap: 20px;
+  --dashboard-card-gap: 16px;
+  gap: var(--dashboard-gap);
+  padding-bottom: var(--space-6);
+}
 .status-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
-  margin: 22px 0 22px;
+  gap: var(--dashboard-card-gap);
+  margin: 0;
 }
-.dashboard-skeleton { display: grid; gap: 14px; animation: fade-in 180ms ease-out; margin-top: 22px; }
+.dashboard-skeleton { display: grid; gap: var(--dashboard-gap); animation: fade-in 180ms ease-out; margin-top: 10px; }
 
 /* Stat tiles */
 .stat-tile {
@@ -198,7 +203,7 @@ onMounted(async () => {
 }
 
 /* Chart section */
-.chart-section { display: grid; gap: 16px; padding: var(--space-5); margin-bottom: 22px; }
+.chart-section { display: grid; gap: 16px; padding: var(--space-5); margin: 0; }
 .chart-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 
 /* Section */
@@ -209,7 +214,7 @@ onMounted(async () => {
 .tunnel-overview {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 16px;
+  gap: var(--dashboard-card-gap);
 }
 .overview-card {
   display: grid;
