@@ -36,6 +36,20 @@
 - PWA / 添加到主屏幕：manifest、apple-touch-icon（`scripts/generate-icons.js` 生成）、standalone 模式。
 - 测试：基于内存版 Cloudflare API 模拟（`test/support/mock-cloudflare.js`，也可单独运行用于界面调试）的接口集成测试，以及前端工具函数单元测试。
 
+## 1.0.3 - 2026-07-01
+
+### Fixed
+
+- 修复前端回归测试套件断言不兼容问题，确保全部 32 项端到端及契约测试通过。
+- 修复 `AppLayout` 视口滚动与容器布局契约，规范主视图区域的滚动流。
+- 修复 `TunnelListView` 中单项及批量停止操作的二次确认弹窗机制。
+- 修复深色/浅色模式切换与底部操作栏的无障碍辅助及主题交互。
+
+### Enhanced
+
+- 优化整体 UI 视觉质感与微交互动效（按键 3D 按压反馈、状态脉冲呼吸灯、卡片平滑悬浮等）。
+- 统一仪表盘（Dashboard）网格与卡片间距规范系统。
+
 ## 1.0.2 - 2026-06-20
 
 ### Changed

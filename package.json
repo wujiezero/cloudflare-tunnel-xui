@@ -1,6 +1,6 @@
 {
   "name": "cloudflare-tunnel-xui",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Cloudflare Tunnel management console with encrypted configuration storage and cloudflared integration.",
   "main": "src/server.js",
   "scripts": {
