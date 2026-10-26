@@ -1,6 +1,6 @@
 "use strict";
 
-const API_BASE_URL = "https://api.cloudflare.com/client/v4";
+const API_BASE_URL = process.env.CLOUDFLARE_API_BASE_URL || "https://api.cloudflare.com/client/v4";
 const API_TIMEOUT_MS = 10000;
 
 const TUNNEL_REQUIRED_PERMISSION_NAMES = [
@@ -260,11 +260,25 @@ function isMissingTunnelConfigurationError(error) {
 }
 
 async function listTunnels(accountId, token) {
-  const data = await requestCloudflare(
-    `/accounts/${accountId}/cfd_tunnel?per_page=100`,
-    { token }
-  );
-  return (data.result || []).map(normalizeTunnel);
+  const perPage = 100;
+  const maxPages = 20;
+  const tunnels = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    // Without is_deleted=false Cloudflare also returns soft-deleted tunnels,
+    // which made deleted tunnels reappear in the list after a refresh.
+    // eslint-disable-next-line no-await-in-loop
+    const data = await requestCloudflare(
+      `/accounts/${accountId}/cfd_tunnel?is_deleted=false&per_page=${perPage}&page=${page}`,
+      { token }
+    );
+    const items = Array.isArray(data.result) ? data.result : [];
+    tunnels.push(...items);
+    const totalPages = Number(data.result_info?.total_pages || 0);
+    if (items.length < perPage || (totalPages && page >= totalPages)) {
+      break;
+    }
+  }
+  return tunnels.filter((tunnel) => !tunnel.deleted_at).map(normalizeTunnel);
 }
 
 async function getTunnel(accountId, token, tunnelId) {

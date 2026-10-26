@@ -1,8 +1,12 @@
 <template>
   <div class="about-page page-shell">
-    <div class="page-kicker">控制台</div>
-    <h1 class="page-title">运行说明</h1>
-    <p class="page-subtitle">使用流程与常见问题</p>
+    <header class="page-header">
+      <div>
+        <div class="page-kicker">控制台</div>
+        <h1 class="page-title">运行说明</h1>
+        <p class="page-subtitle">使用流程与常见问题</p>
+      </div>
+    </header>
 
     <div class="surface-card about-hero">
       <BrandMark :size="46" :radius="12" />
@@ -21,7 +25,13 @@
     </div>
 
     <div class="surface-card about-section">
-      <h4 class="section-title"><el-icon><Guide /></el-icon>使用流程</h4>
+      <h4 class="section-title">
+        <el-icon><Guide /></el-icon>使用流程
+        <span class="steps-progress mono">{{ doneCount }}/{{ steps.length }}</span>
+      </h4>
+      <div class="progress-track" aria-hidden="true">
+        <span class="progress-fill" :style="{ width: `${(doneCount / steps.length) * 100}%` }"></span>
+      </div>
       <ol class="steps">
         <li v-for="step in steps" :key="step.title" class="step">
           <span class="step-index" :class="{ done: step.done }">
@@ -43,7 +53,7 @@
       <h4 class="section-title"><el-icon><InfoFilled /></el-icon>常见问题</h4>
       <div class="faq-list">
         <div v-for="f in faqs" :key="f.id" class="faq-item">
-          <button type="button" class="faq-question" @click="toggleFaq(f.id)">
+          <button type="button" class="faq-question" :aria-expanded="Boolean(openFaqs[f.id])" @click="toggleFaq(f.id)">
             {{ f.q }}
             <el-icon class="faq-chevron" :class="{ open: openFaqs[f.id] }"><ArrowDown /></el-icon>
           </button>
@@ -76,16 +86,18 @@ import BrandMark from "../components/common/BrandMark.vue";
 
 const router = useRouter();
 const { state: sState, loadSettings } = useSettings();
-const { state: tunnelsState, loadTunnels } = useTunnels();
+const { state: tunnelsState, ensureTunnelsLoaded } = useTunnels();
 const { state: cfState, refreshRuntimeStatus } = useCloudflared();
 
-const hasCreds = computed(() => !!(sState.settingsForm.accountId && sState.settingsForm.apiToken));
-const tokenTested = computed(() => !!sState.configTestData);
+const hasCreds = computed(() => Boolean(sState.savedAccountId && sState.tokenConfigured) || tunnelsState.configured === true);
+// A token that already lists tunnels evidently has the required permissions.
+const tokenTested = computed(() => Boolean(sState.configTestData) || (tunnelsState.configured === true && !tunnelsState.loadError));
 const hasTunnels = computed(() => tunnelsState.tunnels.length > 0);
 const hasRoutesAny = computed(() => tunnelsState.tunnels.some((t) => (t.configuration?.mappings || []).length > 0));
 const hasRunning = computed(() =>
   cfState.cloudflared.runningCount > 0 || tunnelsState.tunnels.some((t) => t.status === "healthy")
 );
+const doneCount = computed(() => steps.value.filter((step) => step.done).length);
 
 const steps = computed(() => [
   { n: 1, title: "配置凭据", desc: "在「Cloudflare 配置」中填写 Account ID 与 API Token。", done: hasCreds.value, jumpLabel: "去配置", jump: () => router.push("/settings") },
@@ -107,16 +119,19 @@ const faqs = [
 ];
 
 onMounted(() => {
-  loadSettings();
-  loadTunnels();
-  refreshRuntimeStatus();
+  loadSettings().catch(() => null);
+  ensureTunnelsLoaded();
+  if (!cfState.statusLoaded) refreshRuntimeStatus();
 });
 </script>
 
 <style scoped>
-.about-page { max-width: 720px; }
+.about-page { max-width: 760px; }
+.steps-progress { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--text-3); }
+.progress-track { height: 4px; margin: -6px 0 18px; border-radius: var(--radius-pill); background: var(--card-2); overflow: hidden; }
+.progress-fill { display: block; height: 100%; border-radius: inherit; background: var(--success); transition: width 600ms var(--motion-ease); }
 
-.about-hero { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 22px 24px; margin-bottom: 20px; }
+.about-hero { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 22px 24px; }
 .about-brand-copy { flex: 1; min-width: 200px; }
 .about-title { margin: 0 0 3px; font-size: 16px; font-weight: 700; }
 .about-version { margin: 0; color: var(--text-2); font-size: 13px; }
@@ -124,7 +139,7 @@ onMounted(() => {
 .about-link { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .about-link:hover { text-decoration: none; color: var(--accent); }
 
-.about-section { padding: 22px 24px; margin-bottom: 20px; }
+.about-section { padding: 22px 24px; }
 .about-section .section-title { margin-bottom: 18px; }
 
 .steps { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -142,7 +157,8 @@ onMounted(() => {
 .step-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .step-head strong { font-size: 13.5px; font-weight: 600; }
 .step-jump {
-  padding: 2px 9px; border-radius: var(--radius-pill); border: 1px solid var(--accent);
+  min-height: 24px;
+  padding: 2px 10px; border-radius: var(--radius-pill); border: 1px solid var(--accent);
   background: transparent; color: var(--accent); font-size: 11px; font-weight: 600; cursor: pointer; font-family: inherit;
 }
 .step-body span { display: block; font-size: 12.5px; color: var(--text-2); margin-top: 3px; }
@@ -152,7 +168,8 @@ onMounted(() => {
 .faq-item:first-child { border-top: none; }
 .faq-question {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 15px 0; border: none; background: transparent; color: var(--text);
+  min-height: var(--touch);
+  padding: 13px 0; border: none; background: transparent; color: var(--text);
   font-size: 13.5px; font-weight: 500; text-align: left; cursor: pointer; font-family: inherit;
 }
 .faq-chevron { flex-shrink: 0; color: var(--text-2); transition: transform var(--motion-fast) var(--motion-ease); }
@@ -163,8 +180,10 @@ onMounted(() => {
 .notes li { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--fs-sm); color: var(--text-2); line-height: var(--lh-base); }
 .notes .el-icon { color: var(--accent); font-size: 16px; margin-top: 2px; flex-shrink: 0; }
 
-.collapse-fade-enter-active, .collapse-fade-leave-active { transition: opacity 160ms ease, transform 160ms ease; }
-.collapse-fade-enter-from, .collapse-fade-leave-to { opacity: 0; transform: translateY(-4px); }
+@media (max-width: 760px) {
+  .about-hero, .about-section { padding: 18px 16px; border-radius: 16px; }
+  .about-links { width: 100%; }
+}
 @media (prefers-reduced-motion: reduce) {
   .collapse-fade-enter-active, .collapse-fade-leave-active, .faq-chevron { transition: none; }
   .collapse-fade-enter-from, .collapse-fade-leave-to { transform: none; }

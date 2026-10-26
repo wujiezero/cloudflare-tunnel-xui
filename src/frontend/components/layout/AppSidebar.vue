@@ -1,5 +1,5 @@
 <template>
-  <aside class="sidebar" :class="{ 'nav-open': mobileNav.state.isOpen }">
+  <aside class="sidebar">
     <div class="sidebar-brand">
       <BrandMark :size="36" :radius="10" />
       <div class="brand-copy">
@@ -8,112 +8,113 @@
       </div>
     </div>
 
-    <nav class="sidebar-nav">
+    <nav class="sidebar-nav" aria-label="主导航">
+      <span
+        v-if="activeIndex >= 0"
+        class="nav-indicator"
+        :style="{ transform: `translateY(${activeIndex * NAV_STEP}px)` }"
+        aria-hidden="true"
+      ></span>
       <router-link
-        v-for="item in navItems"
+        v-for="item in NAV_ITEMS"
         :key="item.key"
         :to="item.to"
         class="nav-item"
-        :class="{ active: isActive(item.to) }"
-        @click="mobileNav.close()"
+        :class="{ active: isNavActive(route, item.to) }"
+        :aria-current="isNavActive(route, item.to) ? 'page' : undefined"
       >
-        <span v-if="isActive(item.to)" class="nav-active-bg"></span>
         <el-icon class="nav-icon"><component :is="item.icon" /></el-icon>
         <span class="nav-label">{{ item.label }}</span>
+        <span v-if="item.key === 'tunnels' && totalTunnels" class="nav-badge mono">{{ totalTunnels }}</span>
       </router-link>
     </nav>
 
     <div class="sidebar-spacer"></div>
 
-    <div class="status-widget">
-      <div class="status-kicker">系统状态</div>
+    <router-link to="/dashboard" class="status-widget">
+      <div class="status-kicker">本机连接器</div>
       <div class="status-row">
         <span class="status-dot" :class="hasRunning ? 'ok pulse' : 'idle'"></span>
-        <span class="status-text">{{ hasRunning ? "cloudflared 运行中" : "cloudflared 未运行" }}</span>
+        <span class="status-text">{{ hasRunning ? `${cfState.cloudflared.runningCount} 个进程运行中` : "cloudflared 未运行" }}</span>
       </div>
       <div class="status-counts mono">{{ totalTunnels }} 个 Tunnel · {{ onlineTunnels }} 个在线</div>
-    </div>
+      <div v-if="cfState.cloudflared.binaryVersion" class="status-version mono">{{ shortVersion }}</div>
+    </router-link>
 
     <div class="sidebar-footer">
-      <div class="theme-switch">
-        <button type="button" class="theme-btn" :class="{ active: darkMode }" @click="setDarkMode(true)">
-          <span v-if="darkMode" class="theme-btn-bg"></span>
-          <el-icon><Moon /></el-icon>
-          <span>深色</span>
-        </button>
-        <button type="button" class="theme-btn" :class="{ active: !darkMode }" @click="setDarkMode(false)">
-          <span v-if="!darkMode" class="theme-btn-bg"></span>
-          <el-icon><Sunny /></el-icon>
-          <span>浅色</span>
+      <div class="segmented theme-switch" role="radiogroup" aria-label="主题">
+        <button
+          v-for="opt in THEME_OPTIONS"
+          :key="opt.value"
+          type="button"
+          role="radio"
+          class="segmented-btn"
+          :class="{ active: themeState.mode === opt.value }"
+          :aria-checked="themeState.mode === opt.value"
+          @click="setThemeMode(opt.value)"
+        >
+          <el-icon><component :is="opt.icon" /></el-icon>{{ opt.label }}
         </button>
       </div>
       <button class="logout-btn" type="button" @click="handleLogout">
         <el-icon><SwitchButton /></el-icon>
         <span>退出登录</span>
+        <span v-if="authState.user" class="logout-user mono">{{ authState.user }}</span>
       </button>
     </div>
   </aside>
-
-  <div v-if="mobileNav.state.isOpen" class="nav-scrim" @click="mobileNav.close()"></div>
 </template>
 
 <script setup>
 import { computed } from "vue";
-import { useRouter, useRoute } from "vue-router";
+import { useRoute } from "vue-router";
 import { useTheme } from "../../composables/useTheme.js";
 import { useAuth } from "../../composables/useAuth.js";
 import { useCloudflared } from "../../composables/useCloudflared.js";
 import { useTunnels } from "../../composables/useTunnels.js";
-import { useMobileNav } from "../../composables/useMobileNav.js";
+import { getTunnelHealth } from "../../utils/formatters.js";
 import BrandMark from "../common/BrandMark.vue";
+import { NAV_ITEMS, THEME_OPTIONS, isNavActive } from "./navItems.js";
 
-const router = useRouter();
+const NAV_STEP = 42; // nav item height (40) + gap (2)
+
 const route = useRoute();
-const { state: themeState, setDarkMode } = useTheme();
-const { logout } = useAuth();
-const { state: cfState } = useCloudflared();
+const { state: themeState, setThemeMode } = useTheme();
+const { state: authState, logout } = useAuth();
+const { state: cfState, runningTunnelIds } = useCloudflared();
 const { state: tunnelsState } = useTunnels();
-const mobileNav = useMobileNav();
 
-const darkMode = computed(() => themeState.darkMode);
+const activeIndex = computed(() => NAV_ITEMS.findIndex((item) => isNavActive(route, item.to)));
 const totalTunnels = computed(() => tunnelsState.tunnels.length);
-const runningTunnelIds = computed(() => new Set(cfState.cloudflared.processes.filter((p) => p.running).map((p) => p.tunnelId)));
 const onlineTunnels = computed(
-  () => tunnelsState.tunnels.filter((t) => t.status === "healthy" || runningTunnelIds.value.has(t.id)).length
+  () => tunnelsState.tunnels.filter((t) => getTunnelHealth(t, runningTunnelIds.value).online).length
 );
 const hasRunning = computed(() => cfState.cloudflared.runningCount > 0);
-
-const navItems = [
-  { key: "dashboard", label: "首页", to: "/dashboard", icon: "HomeFilled" },
-  { key: "tunnels", label: "Tunnels", to: "/tunnels", icon: "Connection" },
-  { key: "settings", label: "Cloudflare 配置", to: "/settings", icon: "Setting" },
-  { key: "about", label: "运行说明", to: "/about", icon: "InfoFilled" }
-];
-
-function isActive(to) {
-  if (to === "/dashboard") return route.path === "/" || route.path.startsWith("/dashboard");
-  return route.path.startsWith(to);
-}
+const shortVersion = computed(() => {
+  const match = /(\d{4}\.\d+\.\d+)/.exec(cfState.cloudflared.binaryVersion || "");
+  return match ? `cloudflared ${match[1]}` : cfState.cloudflared.binaryVersion;
+});
 
 async function handleLogout() {
-  await logout();
-  router.push("/");
+  await logout().catch(() => null);
 }
 </script>
 
 <style scoped>
 .sidebar {
-  position: relative;
-  z-index: 70;
-  width: 264px;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  width: 252px;
   flex-shrink: 0;
-  height: 100%;
+  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
+  padding-left: var(--safe-left);
   background: var(--sidebar);
   border-right: 1px solid var(--border);
   overflow-y: auto;
-  transition: transform var(--motion-slow) var(--ease-standard);
 }
 
 .sidebar-brand {
@@ -127,42 +128,66 @@ async function handleLogout() {
 .brand-text { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
 .brand-subtitle { font-size: var(--fs-xs); color: var(--text-3); }
 
-.sidebar-nav { padding: 4px 12px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+.sidebar-nav { position: relative; padding: 4px 12px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+.nav-indicator {
+  position: absolute;
+  top: 4px;
+  left: 12px;
+  right: 12px;
+  height: 40px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+  transition: transform var(--motion-slow) var(--motion-ease);
+}
 .nav-item {
   position: relative;
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 9px 12px;
+  height: 40px;
+  padding: 0 12px;
   border-radius: 9px;
   text-decoration: none;
-  color: var(--text);
+  color: var(--text-2);
   font-size: 13.5px;
   font-weight: 500;
+  transition: color var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease);
 }
-.nav-item:hover { text-decoration: none; }
-.nav-active-bg {
-  position: absolute;
-  inset: 0;
-  background: var(--accent-soft);
-  border-radius: 9px;
-  border-left: 2.5px solid var(--accent);
+.nav-item:hover { text-decoration: none; color: var(--text); }
+@media (hover: hover) {
+  .nav-item:not(.active):hover { background: var(--card-2); }
 }
 .nav-item.active { font-weight: 700; color: var(--text); }
-.nav-icon { position: relative; z-index: 1; font-size: 17px; flex-shrink: 0; color: var(--text-2); }
+.nav-icon { position: relative; font-size: 17px; flex-shrink: 0; color: var(--text-3); transition: color var(--motion-fast) var(--motion-ease); }
 .nav-item.active .nav-icon { color: var(--accent); }
-.nav-label { position: relative; z-index: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-label { position: relative; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-badge {
+  position: relative;
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+  text-align: center;
+}
 
-.sidebar-spacer { flex: 1; }
+.sidebar-spacer { flex: 1; min-height: 16px; }
 
 .status-widget {
+  display: block;
   margin: 0 16px 14px;
   padding: 13px 14px;
   border-radius: var(--radius-md);
   background: var(--card-2);
   border: 1px solid var(--border);
+  color: inherit;
   flex-shrink: 0;
+  transition: border-color var(--motion-fast) var(--motion-ease);
 }
+.status-widget:hover { text-decoration: none; border-color: var(--border-strong); }
 .status-kicker {
   font-size: 10.5px;
   letter-spacing: 0.06em;
@@ -171,44 +196,14 @@ async function handleLogout() {
   font-weight: 600;
   margin-bottom: 8px;
 }
-.status-row { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
-.status-text { font-size: 12.5px; color: var(--text); }
+.status-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.status-text { font-size: 12.5px; color: var(--text); font-weight: 600; }
 .status-counts { font-size: 12px; color: var(--text-2); }
+.status-version { margin-top: 4px; font-size: 11px; color: var(--text-3); }
 
 .sidebar-footer { flex-shrink: 0; margin: 0 16px 16px; display: grid; gap: 10px; }
-.theme-switch {
-  display: flex;
-  background: var(--card-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 3px;
-  gap: 2px;
-}
-.theme-btn {
-  position: relative;
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 7px 0;
-  border: none;
-  background: transparent;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  color: var(--text-2);
-  font-size: 12px;
-  font-family: inherit;
-}
-.theme-btn .el-icon, .theme-btn span:last-child { position: relative; z-index: 1; }
-.theme-btn-bg {
-  position: absolute;
-  inset: 0;
-  background: var(--card);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-card);
-}
-.theme-btn.active { color: var(--text); }
+.theme-switch { display: flex; }
+.theme-switch .segmented-btn { padding: 0 6px; font-size: 12px; }
 
 .logout-btn {
   width: 100%;
@@ -222,30 +217,8 @@ async function handleLogout() {
   color: var(--text-2);
   font-size: 12.5px;
   cursor: pointer;
-  font-family: inherit;
   transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
 }
+.logout-user { margin-left: auto; font-size: 11px; color: var(--text-3); }
 .logout-btn:hover { color: var(--danger); border-color: var(--danger); }
-
-.nav-scrim {
-  display: none;
-  position: fixed;
-  inset: 0;
-  background: var(--overlay);
-  z-index: 60;
-}
-
-@media (max-width: 880px) {
-  .sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    transform: translateX(-100%);
-  }
-  .sidebar.nav-open { transform: translateX(0); }
-  .nav-scrim { display: block; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sidebar { transition: none; }
-}
 </style>

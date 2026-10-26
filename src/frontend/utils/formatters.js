@@ -1,12 +1,3 @@
-export function formatJson(data) {
-  if (typeof data === "string") return data;
-  try {
-    return JSON.stringify(data, null, 2);
-  } catch {
-    return String(data);
-  }
-}
-
 export function parseMetricsText(text) {
   if (!text || typeof text !== "string") {
     return { activeConnections: "—", bytesUp: "—", bytesDown: "—", totalRequests: "—", errors: "—", uptime: "—" };
@@ -135,13 +126,6 @@ export function mergeLineSnapshots(prev, next, maxLines = 1000) {
   return prev.concat(next).slice(-maxLines);
 }
 
-export function isLikelyIpHttpsService(service) {
-  if (!service || typeof service !== "string") return false;
-  if (!service.startsWith("https://")) return false;
-  const host = service.replace(/^https?:\/\//, "").split("/")[0].split(":")[0];
-  return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-}
-
 export function formatDateTime(dateStr) {
   if (!dateStr) return "—";
   try {
@@ -155,12 +139,66 @@ export function formatDateTime(dateStr) {
   }
 }
 
-export function canStartTunnel(tunnel) {
-  if (!tunnel) return false;
-  return !tunnel.connections || Number(tunnel.connections) === 0;
+const TUNNEL_STATUS_LABELS = {
+  healthy: "在线",
+  degraded: "降级",
+  down: "离线",
+  inactive: "未运行"
+};
+
+/**
+ * One place that decides how a tunnel's state is shown.
+ * Cloudflare reports healthy / degraded / down / inactive; a local
+ * cloudflared process that is running counts as online even before
+ * Cloudflare's status catches up.
+ */
+export function getTunnelHealth(tunnel, runningIds = new Set()) {
+  const runningLocally = Boolean(tunnel?.id && runningIds.has(tunnel.id));
+  const status = tunnel?.status || "inactive";
+  if (status === "healthy") {
+    return { online: true, level: "ok", label: "在线", tag: "success", rank: 3, runningLocally };
+  }
+  if (status === "degraded") {
+    return { online: true, level: "warn", label: "降级", tag: "warning", rank: 2, runningLocally };
+  }
+  if (runningLocally) {
+    return { online: true, level: "ok", label: "启动中", tag: "success", rank: 2, runningLocally };
+  }
+  return {
+    online: false,
+    level: status === "down" ? "err" : "idle",
+    label: TUNNEL_STATUS_LABELS[status] || "离线",
+    tag: status === "down" ? "danger" : "info",
+    rank: status === "down" ? 1 : 0,
+    runningLocally
+  };
 }
 
-export function canStopTunnel(tunnel) {
-  if (!tunnel) return false;
-  return tunnel.connections && Number(tunnel.connections) > 0;
+export function formatRelativeTime(value, now = Date.now()) {
+  if (!value) return "—";
+  const time = typeof value === "number" ? value : new Date(value).getTime();
+  if (!Number.isFinite(time)) return "—";
+  const diff = Math.max(0, Math.round((now - time) / 1000));
+  if (diff < 10) return "刚刚";
+  if (diff < 60) return `${diff} 秒前`;
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+}
+
+export function formatDuration(value, now = Date.now()) {
+  if (!value) return "—";
+  const start = new Date(value).getTime();
+  if (!Number.isFinite(start)) return "—";
+  return formatUptime(Math.max(0, (now - start) / 1000));
+}
+
+/** cloudflared prints RFC3339 timestamps; the log viewer only needs HH:MM:SS. */
+export function formatLogTime(value) {
+  const match = /T(\d{2}:\d{2}:\d{2})/.exec(value || "");
+  return match ? match[1] : value || "";
+}
+
+export function getMappingDomains(tunnel) {
+  return (tunnel?.configuration?.mappings || []).map((m) => m.hostname || m.service).filter(Boolean);
 }

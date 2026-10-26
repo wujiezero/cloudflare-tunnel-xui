@@ -47,9 +47,17 @@ async function bootstrap() {
 
     const app = vue.createApp(App);
 
+    const { useToast } = await import("./composables/useToast.js");
+    let mounted = false;
+    // Before mount an error means a blank page, so show the fatal screen.
+    // After mount a failing click handler must not wipe the whole UI.
     app.config.errorHandler = function (err, instance, info) {
-      console.error("[Vue error]", err);
-      renderFatalError(new Error(`${err.message || err} | ${info}`));
+      console.error("[Vue error]", info, err);
+      if (!mounted) {
+        renderFatalError(new Error(`${err?.message || err} | ${info}`));
+        return;
+      }
+      useToast().pushToast(`页面出现错误：${err?.message || err}`, "danger");
     };
 
     dbg("7. Installing plugins...");
@@ -62,6 +70,7 @@ async function bootstrap() {
     dbg("8. Mounting to #app...");
 
     app.mount("#app");
+    mounted = true;
     document.getElementById("boot-status")?.remove();
     dbg("9. Mount OK! App should be visible now.");
     console.log("[XUI] Vue app mounted successfully");

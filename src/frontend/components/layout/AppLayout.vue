@@ -1,63 +1,69 @@
 <template>
-  <div class="app-shell">
-    <AppSidebar />
-    <main class="main-area scroll-thin">
-      <AppTopbar />
-      <div class="content-area content-texture">
-        <GlobalLoading />
+  <div class="app-shell" :class="{ 'is-mobile': viewport.isMobile }">
+    <AppSidebar v-if="!viewport.isMobile" />
+    <div class="main-area">
+      <AppTopbar v-if="viewport.isMobile" />
+      <main class="content-area content-texture">
         <div class="content-inner">
+          <!-- Pages animate in with a CSS keyframe on .page-shell instead of a
+               Vue transition: no out-in wait on tab switches, and no reliance
+               on requestAnimationFrame (throttled in background tabs). -->
           <router-view v-slot="{ Component, route: currentRoute }">
-            <transition name="view-slide-fade" mode="out-in" appear>
-              <component v-if="Component" :is="Component" :key="currentRoute.fullPath" />
-            </transition>
+            <component :is="Component" v-if="Component" :key="currentRoute.path" />
           </router-view>
         </div>
-      </div>
-    </main>
+      </main>
+    </div>
+    <AppTabbar v-if="viewport.isMobile" />
   </div>
 </template>
 
 <script setup>
 import AppSidebar from "./AppSidebar.vue";
 import AppTopbar from "./AppTopbar.vue";
-import GlobalLoading from "../common/GlobalLoading.vue";
+import AppTabbar from "./AppTabbar.vue";
+import { useViewport } from "../../composables/useViewport.js";
+
+const { viewport } = useViewport();
 </script>
 
 <style scoped>
+/* The document scrolls; the sidebar is sticky. No inner scroll container,
+   which keeps iOS toolbar collapse and status-bar-tap-to-top working. */
 .app-shell {
   display: flex;
-  height: 100vh;
-  height: 100dvh;
-  min-height: 0;
-  overflow: hidden;
+  align-items: flex-start;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 .main-area {
   position: relative;
   z-index: 1;
   flex: 1;
   min-width: 0;
-  min-height: 0;
-  max-height: 100%;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 .content-area {
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .content-inner {
   max-width: 1320px;
   margin: 0 auto;
   padding: 28px 32px 56px;
 }
-@media (max-width: 720px) {
-  .content-inner { padding: 20px 16px 40px; }
+@media (max-width: 1024px) {
+  .content-inner { padding: 24px 24px 48px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .content-area { scroll-behavior: auto; }
+.is-mobile .content-inner {
+  padding:
+    8px
+    calc(16px + var(--safe-right))
+    calc(var(--tabbar-h) + var(--safe-bottom) + 28px)
+    calc(16px + var(--safe-left));
 }
 </style>

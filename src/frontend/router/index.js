@@ -11,7 +11,7 @@ const routes = [
   {
     path: "/tunnels",
     name: "tunnels",
-    meta: { title: "Tunnel 清单", subtitle: "创建、配置并运行 Cloudflare Tunnel" },
+    meta: { title: "Tunnels", subtitle: "创建、配置并运行 Cloudflare Tunnel" },
     component: () => import("../views/TunnelListView.vue")
   },
   {
@@ -29,7 +29,7 @@ const routes = [
   {
     path: "/settings",
     name: "settings",
-    meta: { title: "Cloudflare 配置", subtitle: "API 凭据、权限校验与账户安全" },
+    meta: { title: "配置", subtitle: "API 凭据、权限校验与账户安全" },
     component: () => import("../views/SettingsView.vue")
   },
   {
@@ -37,7 +37,8 @@ const routes = [
     name: "about",
     meta: { title: "运行说明", subtitle: "使用流程与常见问题" },
     component: () => import("../views/AboutView.vue")
-  }
+  },
+  { path: "/:pathMatch(.*)*", redirect: "/dashboard" }
 ];
 
 function normalizeLegacyHashRoute() {
@@ -53,7 +54,18 @@ normalizeLegacyHashRoute();
 
 const router = createRouter({
   history: createWebHistory(),
-  routes
+  routes,
+  // The document is the scroll container: restore position on back/forward,
+  // otherwise start each page at the top (query-only changes keep position).
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition;
+    if (to.path === from.path) return false;
+    return { top: 0 };
+  }
+});
+
+router.afterEach((to) => {
+  document.title = to.meta?.title ? `${to.meta.title} · Tunnel XUI` : "Cloudflare Tunnel XUI";
 });
 
 export default router;

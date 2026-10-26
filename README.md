@@ -155,6 +155,20 @@ HOST=0.0.0.0 PORT=8866 npm start
 - 同时，对应的 `.cloudflared/<tunnelId>/` 运行目录也会一并清理。
 - 自动发现的外部 `cloudflared` 进程不在这个自动清理范围内。
 
+### 测试与界面调试
+
+```bash
+npm test
+```
+
+- `test/server-api.test.js` 会用一份临时配置启动真实后端，并把 Cloudflare API 指向内存模拟（`test/support/mock-cloudflare.js`），不会访问真实账户。
+- 想在没有真实账户的情况下调试界面，可先运行 `node test/support/mock-cloudflare.js 8799`，再用 `CONFIG_PATH=<临时配置> CLOUDFLARE_API_BASE_URL=http://127.0.0.1:8799 npm start` 启动后端。
+- 修改 Logo 后可用 `node scripts/generate-icons.js` 重新生成 PWA / iOS 主屏图标。
+
+### 手机端 / 添加到主屏幕
+
+在 iPhone Safari 中打开面板 → 分享 → 「添加到主屏幕」，即可以独立 App 形式运行（全屏、无浏览器工具栏）。建议通过 HTTPS 访问。
+
 ### macOS 持久运行 cloudflared
 
 如果当前终端/沙箱环境对长驻子进程有限制，建议改用 `launchd` 启动连接器：

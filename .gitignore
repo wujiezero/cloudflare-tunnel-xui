@@ -17,3 +17,8 @@ cloudflared-darwin-amd64.tgz
 bin/*.tgz
 config.json
 dist/
+
+# Runtime state: per-tunnel run tokens, pids and logs
+.cloudflared/
+.debug-*.log
+.debug-*.pid

@@ -1,83 +1,76 @@
 import { reactive } from "vue";
 import { useApi } from "./useApi.js";
+import { useAuth } from "./useAuth.js";
 
 const state = reactive({
   settingsForm: {
     accountId: "",
+    // Never pre-filled: an empty value means "keep the saved token".
     apiToken: ""
   },
-  maskedApiToken: "",
+  savedAccountId: "",
+  tokenConfigured: false,
+  settingsLoaded: false,
   settingsLoading: false,
-  configTestResult: "等待测试...",
   configTestData: null,
   passwordForm: {
     currentPassword: "",
     newPassword: "",
     confirmPassword: ""
-  },
-  passwordResult: "尚未修改密码。"
+  }
 });
 
 export function useSettings() {
   const { api, notify } = useApi();
+  const { setAuthenticated } = useAuth();
 
   async function loadSettings() {
     state.settingsLoading = true;
     try {
       const payload = await api("/api/settings");
-      state.settingsForm.accountId = payload.config.cloudflare.accountId || "";
-      const masked = payload.config.cloudflare.tokenConfigured
-        ? (payload.config.cloudflare.maskedToken || "••••••••")
-        : "";
-      state.maskedApiToken = masked;
-      state.settingsForm.apiToken = masked;
+      state.savedAccountId = payload.config.cloudflare.accountId || "";
+      state.settingsForm.accountId = state.savedAccountId;
+      state.settingsForm.apiToken = "";
+      state.tokenConfigured = Boolean(payload.config.cloudflare.tokenConfigured);
+      state.settingsLoaded = true;
     } finally {
       state.settingsLoading = false;
     }
     return true;
   }
 
+  function credentialPayload() {
+    return JSON.stringify({
+      accountId: state.settingsForm.accountId.trim(),
+      apiToken: state.settingsForm.apiToken.trim()
+    });
+  }
+
   async function saveSettings() {
-    const apiToken =
-      state.settingsForm.apiToken === state.maskedApiToken ? "" : state.settingsForm.apiToken;
     await api("/api/settings/cloudflare", {
       method: "POST",
-      body: JSON.stringify({
-        accountId: state.settingsForm.accountId,
-        apiToken
-      })
+      body: credentialPayload()
     });
-    state.configTestResult = "配置已保存。";
-    state.configTestData = null;
     notify("Cloudflare 配置已保存");
   }
 
   async function testSettings() {
-    const apiToken =
-      state.settingsForm.apiToken === state.maskedApiToken ? "" : state.settingsForm.apiToken;
     const payload = await api("/api/settings/cloudflare/test", {
       method: "POST",
-      body: JSON.stringify({
-        accountId: state.settingsForm.accountId,
-        apiToken
-      })
+      body: credentialPayload(),
+      timeout: 60000
     });
     state.configTestData = payload;
-    state.configTestResult = JSON.stringify(payload, null, 2);
     notify("Token 检测完成");
     return payload;
   }
 
   async function changePassword() {
     if (!state.passwordForm.currentPassword || !state.passwordForm.newPassword) {
-      state.passwordResult = "请完整填写当前密码和新密码。";
-      notify(state.passwordResult, "warning");
-      return;
+      throw new Error("请完整填写当前密码和新密码。");
     }
     if (state.passwordForm.newPassword !== state.passwordForm.confirmPassword) {
-      state.passwordResult = "两次输入的新密码不一致。";
-      notify(state.passwordResult, "warning");
-      return;
+      throw new Error("两次输入的新密码不一致。");
     }
     const payload = await api("/api/auth/password", {
       method: "POST",
@@ -86,11 +79,13 @@ export function useSettings() {
         newPassword: state.passwordForm.newPassword
       })
     });
-    state.passwordResult = payload.message || "密码已修改。";
     state.passwordForm.currentPassword = "";
     state.passwordForm.newPassword = "";
     state.passwordForm.confirmPassword = "";
-    notify("密码已修改，请重新登录。", "success");
+    // The server already regenerated (= signed out) the session, so calling
+    // /logout here would 401. Drop to the login screen locally instead.
+    setAuthenticated(false);
+    notify("密码已修改，请使用新密码重新登录。", "success");
     return payload;
   }
 

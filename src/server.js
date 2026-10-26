@@ -129,20 +129,53 @@ function regenerateSession(req) {
   });
 }
 
+function getUrlHost(value) {
+  try {
+    return new URL(value).host.toLowerCase();
+  } catch (_error) {
+    return "";
+  }
+}
+
 function isSameOriginRequest(req) {
-  const expectedOrigin = `${req.protocol}://${req.get("host")}`;
+  // Compare hosts only: when the panel sits behind an HTTPS reverse proxy (for
+  // example a Cloudflare Tunnel) without TRUST_PROXY, req.protocol is "http"
+  // while the browser Origin is "https", which used to reject every mutation.
+  // The per-session CSRF token is still required for all mutating requests.
+  const expectedHost = String(req.get("host") || "").toLowerCase();
   const origin = String(req.get("origin") || "").trim();
   const referer = String(req.get("referer") || "").trim();
 
-  if (origin) {
-    return origin === expectedOrigin;
+  if (origin && origin !== "null") {
+    return getUrlHost(origin) === expectedHost;
   }
 
   if (referer) {
-    return referer === expectedOrigin || referer.startsWith(`${expectedOrigin}/`);
+    return getUrlHost(referer) === expectedHost;
   }
 
   return true;
+}
+
+async function mapWithConcurrency(items, limit, iteratee) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      // eslint-disable-next-line no-await-in-loop
+      results[index] = await iteratee(items[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+function createHttpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
 }
 
 function normalizeMappingInput(mapping) {
@@ -288,7 +321,7 @@ async function bootstrap() {
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; connect-src 'self'; font-src 'self' data: https://fonts.gstatic.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+      "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     );
     next();
   });
@@ -384,12 +417,20 @@ async function bootstrap() {
     return Boolean(credentials?.accountId && credentials?.apiToken);
   }
 
+  async function requireCloudflareCredentials() {
+    const credentials = await getCloudflareCredentials();
+    if (!hasCloudflareCredentials(credentials)) {
+      throw createHttpError(400, "请先在「Cloudflare 配置」中填写 Account ID 和 API Token。");
+    }
+    return credentials;
+  }
+
   app.post("/api/auth/login", async (req, res) => {
     const throttle = getLoginThrottleState(req);
     if (throttle.blocked) {
       res.setHeader("Retry-After", String(Math.ceil(throttle.retryAfterMs / 1000)));
       return res.status(429).json({
-        message: "登录失败次数过多，请稍后再试。"
+        message: `登录失败次数过多，请 ${Math.ceil(throttle.retryAfterMs / 60000)} 分钟后再试。`
       });
     }
 
@@ -455,14 +496,15 @@ async function bootstrap() {
   });
 
   app.get("/api/auth/me", async (req, res) => {
-    const publicConfig = await getPublicConfig();
+    // Anonymous callers only learn that they are signed out: the public config
+    // contains the decrypted Cloudflare Account ID and must stay behind auth.
     if (!req.session?.isAuthenticated) {
-      return res.json({ authenticated: false, config: publicConfig });
+      return res.json({ authenticated: false });
     }
     return res.json({
       authenticated: true,
       user: req.session.user,
-      config: publicConfig
+      config: await getPublicConfig()
     });
   });
 
@@ -522,19 +564,18 @@ async function bootstrap() {
       }
 
       const tunnels = await listTunnels(credentials.accountId, credentials.apiToken);
-      const tunnelDetails = await Promise.all(
-        tunnels.map((tunnel) =>
-          getTunnelConfiguration(
-            credentials.accountId,
-            credentials.apiToken,
-            tunnel.id
-          ).catch(() => ({ mappings: [], catchAll: { service: "http_status:404" } }))
-            .then((configuration) => [tunnel.id, { configuration }])
-        )
+      const tunnelDetails = await mapWithConcurrency(tunnels, 6, (tunnel) =>
+        getTunnelConfiguration(
+          credentials.accountId,
+          credentials.apiToken,
+          tunnel.id
+        ).catch(() => ({ mappings: [], catchAll: { service: "http_status:404" } }))
+          .then((configuration) => [tunnel.id, { configuration }])
       );
       const detailMap = Object.fromEntries(tunnelDetails);
 
       return res.json({
+        configured: true,
         items: tunnels.map((tunnel) => ({
           ...tunnel,
           configuration: detailMap[tunnel.id]?.configuration || {
@@ -553,7 +594,7 @@ async function bootstrap() {
 
   app.post("/api/tunnels", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const tunnelSecret = req.body?.tunnelSecret
         ? Buffer.from(req.body.tunnelSecret, "utf8").toString("base64")
         : crypto.randomBytes(32).toString("base64");
@@ -577,7 +618,7 @@ async function bootstrap() {
 
   app.put("/api/tunnels/:id", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const tunnel = await updateTunnel(
         credentials.accountId,
         credentials.apiToken,
@@ -597,7 +638,7 @@ async function bootstrap() {
 
   app.delete("/api/tunnels/:id", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const result = await deleteTunnel(
         credentials.accountId,
         credentials.apiToken,
@@ -612,9 +653,44 @@ async function bootstrap() {
     }
   });
 
+  // Must be registered before /api/tunnels/:id, otherwise "export" is treated as a tunnel id.
+  app.get("/api/tunnels/export", requireAuth, async (_req, res) => {
+    try {
+      const credentials = await requireCloudflareCredentials();
+      const tunnels = await listTunnels(credentials.accountId, credentials.apiToken);
+      const exportData = await mapWithConcurrency(tunnels, 6, async (tunnel) => {
+          const configuration = await getTunnelConfiguration(
+            credentials.accountId, credentials.apiToken, tunnel.id
+          ).catch(() => ({ mappings: [], catchAll: { service: "http_status:404" } }));
+          return {
+            id: tunnel.id,
+            name: tunnel.name,
+            createdAt: tunnel.createdAt,
+            configuration: {
+              mappings: configuration.mappings || [],
+              catchAll: configuration.catchAll || { service: "http_status:404" }
+            }
+          };
+      });
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="cloudflare-tunnels-${timestamp}.json"`);
+      return res.json({
+        exportedAt: new Date().toISOString(),
+        version: "1.0",
+        tunnels: exportData
+      });
+    } catch (error) {
+      return res.status(error.status || 500).json({
+        message: error.message,
+        details: error.details || null
+      });
+    }
+  });
+
   app.get("/api/tunnels/:id", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const tunnel = await getTunnel(
         credentials.accountId,
         credentials.apiToken,
@@ -639,7 +715,7 @@ async function bootstrap() {
 
   app.put("/api/tunnels/:id/configuration", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const mappings = Array.isArray(req.body?.mappings) ? req.body.mappings : [];
       const cleanedMappings = mappings
         .map(normalizeMappingInput)
@@ -674,7 +750,7 @@ async function bootstrap() {
 
   app.get("/api/tunnels/:id/publish-status", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const configuration = await getTunnelConfiguration(
         credentials.accountId,
         credentials.apiToken,
@@ -697,7 +773,7 @@ async function bootstrap() {
 
   app.post("/api/tunnels/:id/dns-sync", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const configuration = await getTunnelConfiguration(
         credentials.accountId,
         credentials.apiToken,
@@ -736,7 +812,7 @@ async function bootstrap() {
 
   app.post("/api/tunnels/:id/start", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const tunnel = await getTunnel(
         credentials.accountId,
         credentials.apiToken,
@@ -821,7 +897,7 @@ async function bootstrap() {
     }
 
     const results = [];
-    const credentials = await getCloudflareCredentials();
+    const credentials = await requireCloudflareCredentials();
     const force = req.body?.force === true;
 
     for (const tunnelId of ids) {
@@ -850,7 +926,7 @@ async function bootstrap() {
           // Only delete if tunnel is not currently running locally
           const managedStatus = await cloudflaredManager.getManagedTunnelStatus(tunnelId).catch(() => ({ running: false }));
           if (managedStatus.running) {
-            results.push({ tunnelId, success: false, error: "Tunnel is currently running locally, stop it first" });
+            results.push({ tunnelId, success: false, error: "该 Tunnel 正在本机运行，请先停止。" });
           } else {
             await deleteTunnel(credentials.accountId, credentials.apiToken, tunnelId);
             results.push({ tunnelId, success: true });
@@ -861,7 +937,12 @@ async function bootstrap() {
       }
     }
 
-    return res.json({ results });
+    const succeeded = results.filter((item) => item.success).length;
+    return res.json({
+      results,
+      success: succeeded,
+      failed: results.length - succeeded
+    });
   });
 
   app.get("/api/health", async (_req, res) => {
@@ -881,45 +962,9 @@ async function bootstrap() {
     });
   });
 
-  app.get("/api/tunnels/export", requireAuth, async (_req, res) => {
-    try {
-      const credentials = await getCloudflareCredentials();
-      const tunnels = await listTunnels(credentials.accountId, credentials.apiToken);
-      const exportData = await Promise.all(
-        tunnels.map(async (tunnel) => {
-          const configuration = await getTunnelConfiguration(
-            credentials.accountId, credentials.apiToken, tunnel.id
-          ).catch(() => ({ mappings: [], catchAll: { service: "http_status:404" } }));
-          return {
-            id: tunnel.id,
-            name: tunnel.name,
-            createdAt: tunnel.createdAt,
-            configuration: {
-              mappings: configuration.mappings || [],
-              catchAll: configuration.catchAll || { service: "http_status:404" }
-            }
-          };
-        })
-      );
-      const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Content-Disposition", `attachment; filename="cloudflare-tunnels-${timestamp}.json"`);
-      return res.json({
-        exportedAt: new Date().toISOString(),
-        version: "1.0",
-        tunnels: exportData
-      });
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
-  });
-
   app.post("/api/tunnels/import", requireAuth, async (req, res) => {
     try {
-      const credentials = await getCloudflareCredentials();
+      const credentials = await requireCloudflareCredentials();
       const importData = req.body;
       const tunnels = Array.isArray(importData?.tunnels) ? importData.tunnels : [];
       if (!tunnels.length) {
@@ -927,25 +972,31 @@ async function bootstrap() {
       }
 
       const existingTunnels = await listTunnels(credentials.accountId, credentials.apiToken);
-      const existingMap = new Map(existingTunnels.map(t => [t.id, t]));
+      const existingById = new Map(existingTunnels.map((t) => [t.id, t]));
+      const existingByName = new Map(existingTunnels.map((t) => [String(t.name || "").trim(), t]));
 
       const results = { created: 0, updated: 0, errors: [] };
 
       for (const item of tunnels) {
         try {
-          let targetId = item.id;
-          if (existingMap.has(targetId)) {
-            const mappings = Array.isArray(item.configuration?.mappings) ? item.configuration.mappings : [];
-            await updateTunnelConfiguration(credentials.accountId, credentials.apiToken, targetId, { mappings });
+          // Same cleaning as the editor's save path, so exported `originRequest: null`
+          // and half-filled rows never reach the Cloudflare API.
+          const mappings = (Array.isArray(item.configuration?.mappings) ? item.configuration.mappings : [])
+            .map(normalizeMappingInput)
+            .filter((mapping) => mapping.hostname && mapping.service);
+          // Match by id first, then by name so re-importing into another account
+          // updates same-named tunnels instead of creating duplicates.
+          const existing = existingById.get(item.id) || existingByName.get(String(item.name || "").trim());
+          if (existing) {
+            await updateTunnelConfiguration(credentials.accountId, credentials.apiToken, existing.id, { mappings });
             results.updated += 1;
           } else {
             const newTunnel = await createTunnel(credentials.accountId, credentials.apiToken, {
-              name: item.name || "Imported Tunnel",
+              name: String(item.name || "").trim() || `imported-${Date.now()}`,
               tunnel_secret: crypto.randomBytes(32).toString("base64")
             });
-            targetId = newTunnel.id;
-            const mappings = Array.isArray(item.configuration?.mappings) ? item.configuration.mappings : [];
-            await updateTunnelConfiguration(credentials.accountId, credentials.apiToken, targetId, { mappings });
+            existingByName.set(newTunnel.name, newTunnel);
+            await updateTunnelConfiguration(credentials.accountId, credentials.apiToken, newTunnel.id, { mappings });
             results.created += 1;
           }
         } catch (error) {
@@ -966,8 +1017,29 @@ async function bootstrap() {
     }
   });
 
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ message: "接口不存在。" });
+  });
+
   app.use((_req, res) => {
     res.sendFile(path.resolve(useDist ? distRoot : publicRoot, "index.html"));
+  });
+
+  // Express 5 forwards rejected async handlers here; answer API calls with JSON
+  // so the client can show the real message instead of an HTML error page.
+  // eslint-disable-next-line no-unused-vars
+  app.use((error, req, res, _next) => {
+    const status = Number(error?.status || error?.statusCode || 500);
+    if (status >= 500) {
+      console.error(error);
+    }
+    if (req.path.startsWith("/api")) {
+      return res.status(status).json({
+        message: error?.message || "服务器内部错误。",
+        details: error?.details || null
+      });
+    }
+    return res.status(status).send("Internal Server Error");
   });
 
   const sslConfig = config.server.ssl || {};

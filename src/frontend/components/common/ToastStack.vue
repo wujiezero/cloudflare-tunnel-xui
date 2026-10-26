@@ -1,18 +1,27 @@
 <template>
-  <div class="toast-stack">
+  <div class="toast-stack" aria-live="polite">
     <transition-group name="toast">
-      <div v-for="t in state.toasts" :key="t.id" class="toast-item surface-card">
+      <div
+        v-for="t in state.toasts"
+        :key="t.id"
+        class="toast-item"
+        :class="t.kind"
+        role="status"
+        @click="viewport.isTouch && !t.actionLabel && dismissToast(t.id)"
+      >
         <span class="toast-icon" :class="t.kind">
           <el-icon v-if="t.kind === 'success'"><Check /></el-icon>
           <el-icon v-else-if="t.kind === 'danger'"><Close /></el-icon>
           <template v-else-if="t.kind === 'warning'">!</template>
           <template v-else>i</template>
         </span>
-        <span class="toast-text">{{ t.text }}</span>
-        <button v-if="t.actionLabel" class="toast-action" type="button" @click="handleAction(t)">
+        <span class="toast-text">
+          {{ t.text }}<span v-if="t.repeat > 1" class="toast-repeat mono">×{{ t.repeat }}</span>
+        </span>
+        <button v-if="t.actionLabel" class="toast-action" type="button" @click.stop="handleAction(t)">
           {{ t.actionLabel }}
         </button>
-        <button class="toast-dismiss" type="button" aria-label="关闭" @click="dismissToast(t.id)">
+        <button v-if="!viewport.isTouch || t.actionLabel" class="toast-dismiss" type="button" aria-label="关闭" @click.stop="dismissToast(t.id)">
           <el-icon><Close /></el-icon>
         </button>
       </div>
@@ -22,8 +31,10 @@
 
 <script setup>
 import { useToast } from "../../composables/useToast.js";
+import { useViewport } from "../../composables/useViewport.js";
 
 const { state, dismissToast } = useToast();
+const { viewport } = useViewport();
 
 function handleAction(toast) {
   toast.onAction?.();
@@ -39,17 +50,20 @@ function handleAction(toast) {
   z-index: 9999;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 10px;
-  max-width: min(380px, calc(100vw - 32px));
+  width: min(380px, calc(100vw - 32px));
   pointer-events: none;
 }
 .toast-item {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 13px 14px;
-  border-color: var(--border-strong);
-  border-radius: 11px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--card);
   box-shadow: var(--shadow-toast);
   pointer-events: auto;
 }
@@ -72,24 +86,27 @@ function handleAction(toast) {
 .toast-icon.info    { background: var(--accent-soft);  color: var(--accent); }
 .toast-text {
   flex: 1;
+  min-width: 0;
   font-size: var(--fs-sm);
   color: var(--text);
   padding-top: 1px;
   line-height: var(--lh-base);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
+.toast-repeat { margin-left: 6px; font-size: 11px; color: var(--text-3); }
 .toast-action {
   flex-shrink: 0;
-  padding: 2px 8px;
+  padding: 2px 10px;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: transparent;
-  color: var(--text);
+  color: var(--accent);
   font-size: var(--fs-xs);
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
-  font-family: inherit;
 }
-.toast-action:hover { border-color: var(--accent); color: var(--accent); }
+.toast-action:hover { border-color: var(--accent); }
 .toast-dismiss {
   flex-shrink: 0;
   display: flex;
@@ -102,12 +119,34 @@ function handleAction(toast) {
 .toast-dismiss:hover { color: var(--text-2); }
 .toast-dismiss .el-icon { font-size: 12px; }
 
-.toast-enter-active { animation: fade-in var(--motion-normal) ease; }
+.toast-enter-active { transition: opacity var(--motion-normal) var(--motion-ease), transform var(--motion-slow) var(--spring); }
+.toast-enter-from { opacity: 0; transform: translateY(12px) scale(0.96); }
 .toast-leave-active { transition: opacity var(--motion-fast) ease, transform var(--motion-fast) ease; position: absolute; }
-.toast-leave-to { opacity: 0; transform: translateX(12px); }
+.toast-leave-to { opacity: 0; transform: translateX(16px); }
 .toast-move { transition: transform var(--motion-normal) var(--motion-ease); }
 
-@media (prefers-reduced-motion: reduce) {
-  .toast-enter-active, .toast-leave-active, .toast-move { animation: none; transition: none; }
+/* Phones: iOS banner style at the top, under the notch / Dynamic Island. */
+@media (max-width: 760px) {
+  .toast-stack {
+    top: calc(var(--safe-top) + 8px);
+    bottom: auto;
+    left: 50%;
+    right: auto;
+    width: min(420px, calc(100vw - 24px));
+    align-items: stretch;
+    transform: translateX(-50%);
+    flex-direction: column;
+  }
+  .toast-item {
+    align-items: center;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--chrome);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+  }
+  .toast-text { font-size: 14px; font-weight: 500; }
+  .toast-enter-from { transform: translateY(-24px) scale(0.96); }
+  .toast-leave-to { transform: translateY(-24px); }
 }
 </style>

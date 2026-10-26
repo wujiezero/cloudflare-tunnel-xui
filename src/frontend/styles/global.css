@@ -1,25 +1,28 @@
 /* ============================================================
    Cloudflare Tunnel XUI — Design System
    Single source of truth for tokens + shared primitives.
-   Flat, dense dashboard look. Mono font (IBM Plex Mono) is
-   loaded via <link> in index.html; UI text uses the system
-   font stack (no webfont needed for it).
+   Flat, dense dashboard look on desktop; on phones (≤760px) the
+   shell switches to an iOS-style layout: sticky translucent top
+   bar, bottom tab bar, bottom-sheet dialogs and 44pt touch targets.
+   No webfonts: UI and mono text both use the system stacks.
    ============================================================ */
 
 /* ─────────────────────────────────────────────
    1. Design tokens — light is the base, dark
-   overrides via [data-theme="dark"]. useTheme.js
-   always sets one of the two explicitly on <html>.
+   overrides via [data-theme="dark"]. theme-init.js
+   / useTheme.js always set one of the two on <html>.
    ───────────────────────────────────────────── */
 :root {
-  /* Brand mark — reserved for the Cloudflare "CF" logo glyph only,
+  color-scheme: light;
+
+  /* Brand mark — reserved for the Cloudflare logo glyph only,
      never used as the interactive accent. */
   --brand-orange:   #f38020;
   --brand-orange-2: #f68c22;
 
   /* Fonts */
-  --font-ui:   -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "IBM Plex Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-ui:   -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
   /* Surfaces */
   --bg:      #f2f4f8;
@@ -28,11 +31,13 @@
   --card-2:  #f6f8fb;
   --input-bg: #f7f8fb;
   --overlay:  rgba(15, 23, 42, 0.38);
+  --chrome:   rgba(246, 247, 250, 0.82);   /* translucent bars (blurred) */
   --texture:  radial-gradient(circle at 1px 1px, rgba(15, 23, 42, 0.07) 1px, transparent 0);
 
   /* Lines / borders */
   --border:        rgba(15, 23, 42, 0.09);
   --border-strong: rgba(15, 23, 42, 0.18);
+  --hairline:      rgba(15, 23, 42, 0.12);
 
   /* Text */
   --text:   #111827;
@@ -70,6 +75,7 @@
   --radius-md:  12px;
   --radius-lg:  14px;
   --radius-xl:  16px;
+  --radius-sheet: 20px;
   --radius-pill: 999px;
   --surface-radius:    var(--radius-lg);
   --surface-radius-sm: var(--radius-md);
@@ -80,7 +86,7 @@
   --fs-base: 14px;
   --fs-md:   15px;
   --fs-lg:   clamp(18px, 2vw, 22px);
-  --fs-xl:   clamp(22px, 2.6vw, 27px);
+  --fs-xl:   clamp(24px, 2.6vw, 27px);
   --lh-tight: 1.25;
   --lh-base:  1.5;
 
@@ -89,7 +95,7 @@
   --shadow-card:   0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px -6px rgba(16, 24, 40, 0.10);
   --shadow-modal:  0 20px 60px rgba(0, 0, 0, 0.3);
   --shadow-drawer: -16px 0 48px rgba(0, 0, 0, 0.28);
-  --shadow-toast:  0 8px 24px rgba(0, 0, 0, 0.25);
+  --shadow-toast:  0 8px 24px rgba(0, 0, 0, 0.18);
 
   /* Motion */
   --motion-fast:   150ms;
@@ -98,6 +104,16 @@
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --motion-ease:   cubic-bezier(0.16, 1, 0.3, 1);
   --spring:        cubic-bezier(0.34, 1.56, 0.64, 1);
+  --sheet-ease:    cubic-bezier(0.32, 0.72, 0, 1);   /* iOS sheet curve */
+
+  /* Shell metrics (mobile chrome) */
+  --safe-top:    env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left:   env(safe-area-inset-left, 0px);
+  --safe-right:  env(safe-area-inset-right, 0px);
+  --topbar-h: 52px;
+  --tabbar-h: 54px;
+  --touch:    44px;   /* Apple HIG minimum hit target */
 
   /* Element Plus alignment — accent everywhere */
   --el-color-primary: var(--accent);
@@ -119,6 +135,7 @@
   --el-text-color-primary: var(--text);
   --el-text-color-regular: var(--text);
   --el-border-color: var(--border);
+  --el-overlay-color-lighter: var(--overlay);
   /* Element's own fallback for "untyped" buttons/tags is a hardcoded #fff
      (bare <el-button> with no `type` prop gets no `.el-button--default`
      modifier class at all, so the class-based override below never
@@ -130,16 +147,20 @@
    2. Dark mode overrides
    ───────────────────────────────────────────── */
 [data-theme="dark"] {
+  color-scheme: dark;
+
   --bg:      #0a0d12;
   --sidebar: #0a0d12;
   --card:    #12161e;
   --card-2:  #181d29;
   --input-bg: #0d1119;
   --overlay:  rgba(3, 5, 8, 0.66);
+  --chrome:   rgba(14, 17, 23, 0.78);
   --texture:  radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0);
 
   --border:        rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
+  --hairline:      rgba(255, 255, 255, 0.10);
 
   --text:   #eef1f5;
   --text-2: #98a2b3;
@@ -171,15 +192,25 @@
 
 /* ─────────────────────────────────────────────
    3. Base
+   The document itself scrolls (no inner scroll container), so iOS
+   Safari can collapse its toolbars, status-bar tap scrolls to top
+   and rubber-banding feels native.
    ───────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; }
 
-html, body, #app { height: 100%; overflow: hidden; }
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--bg);
+  scroll-padding-top: calc(var(--safe-top) + var(--topbar-h) + 12px);
+}
 
-#app { position: relative; z-index: 1; }
+#app { position: relative; z-index: 1; min-height: 100vh; min-height: 100dvh; }
 
 body {
   margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
   color: var(--text);
   font-family: var(--font-ui);
   font-size: var(--fs-base);
@@ -187,12 +218,16 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   background: var(--bg);
+  -webkit-tap-highlight-color: transparent;
 }
 
 button, input, textarea, select { font: inherit; }
+button, a, [role="button"], label { touch-action: manipulation; }
 
 a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
+@media (hover: hover) {
+  a:hover { text-decoration: underline; }
+}
 
 :focus-visible {
   outline: 2px solid var(--accent-ring);
@@ -208,17 +243,20 @@ a:hover { text-decoration: underline; }
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.42); }
 
-/* ─────────────────────────────────────────────
-   4. App shell
-   ───────────────────────────────────────────── */
-.app-shell {
-  min-height: 100vh;
-  position: relative;
-  z-index: 1;
+/* iOS Safari zooms the page when a focused field is under 16px. Touch
+   devices therefore get 16px text in every editable control. */
+@media (pointer: coarse) {
+  input, textarea, select,
+  .el-input__inner, .el-textarea__inner, .el-select__selected-item {
+    font-size: 16px !important;
+  }
 }
 
-/* Subtle dot texture for the main content scroll area only (not the
-   sidebar) — purely decorative, mirrors the source design. */
+/* ─────────────────────────────────────────────
+   4. Content texture
+   ───────────────────────────────────────────── */
+/* Subtle dot texture behind the page content (not the sidebar) —
+   purely decorative, mirrors the source design. */
 .content-texture {
   background-image: var(--texture);
   background-size: 22px 22px;
@@ -236,39 +274,128 @@ a:hover { text-decoration: underline; }
 }
 
 .interactive-surface {
+  cursor: pointer;
   transition:
     background-color var(--motion-normal) var(--motion-ease),
     border-color var(--motion-normal) var(--motion-ease),
     box-shadow var(--motion-normal) var(--motion-ease),
     transform var(--motion-fast) var(--spring);
 }
-.interactive-surface:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-2px);
+/* Hover lift only where a real pointer exists — on iOS :hover sticks
+   after a tap and leaves cards visually "stuck". */
+@media (hover: hover) {
+  .interactive-surface:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-2px);
+  }
 }
-
-.toolbar-surface {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--surface-radius);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
+.interactive-surface:active { transform: scale(0.985); transition-duration: 80ms; }
 
 /* Small status dot — running/stopped indicator used across sidebar,
    stat tiles, tunnel rows and tags. */
-.status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.status-dot { position: relative; display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .status-dot.ok    { background: var(--success); }
 .status-dot.warn  { background: var(--warning); }
+.status-dot.err   { background: var(--danger); }
 .status-dot.idle  { background: var(--text-3); }
-.status-dot.pulse { animation: pulse-dot 2s ease-in-out infinite; }
+.status-dot.pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: pulse-ring 1.8s var(--ease-standard) infinite;
+}
 
 .mono { font-family: var(--font-mono); }
+.tabular { font-variant-numeric: tabular-nums; }
+
+/* Icon-only touch button used across views */
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 16px;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease), transform var(--motion-fast) var(--spring);
+}
+.icon-button.borderless { border-color: transparent; }
+.icon-button:active { transform: scale(0.92); }
+.icon-button:disabled { opacity: 0.45; cursor: not-allowed; }
+@media (hover: hover) {
+  .icon-button:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+}
+@media (pointer: coarse) {
+  .icon-button { width: 40px; height: 40px; font-size: 18px; }
+}
+
+/* Native <select> styled to match inputs — on iOS it opens the system
+   picker wheel, which is far nicer than a custom dropdown. */
+.native-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 32px;
+  padding: 0 30px 0 11px;
+  border-radius: var(--radius-sm);
+  border: none;
+  box-shadow: 0 0 0 1px var(--border) inset;
+  background-color: var(--input-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b93a1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: box-shadow var(--motion-fast) var(--motion-ease);
+}
+.native-select:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--accent) inset, 0 0 0 4px var(--accent-soft); }
+@media (pointer: coarse) {
+  .native-select { height: 40px; }
+}
+
+/* Segmented control (iOS UISegmentedControl look) */
+.segmented {
+  position: relative;
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--card-2);
+  border: 1px solid var(--border);
+}
+.segmented-btn {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--motion-ease), background-color var(--motion-normal) var(--motion-ease), box-shadow var(--motion-normal) var(--motion-ease);
+}
+.segmented-btn.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(16, 24, 40, 0.12); }
+[data-theme="dark"] .segmented-btn.active { background: var(--border-strong); }
+.segmented-count { font-size: 11px; font-weight: 600; color: var(--text-3); font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) {
+  .segmented-btn { min-height: 32px; }
+}
 
 /* ─────────────────────────────────────────────
    6. Shared page header (used across views)
@@ -277,7 +404,7 @@ a:hover { text-decoration: underline; }
   display: grid;
   gap: var(--space-5);
   min-width: 0;
-  animation: page-enter var(--motion-normal) var(--motion-ease);
+  animation: page-enter var(--motion-slow) var(--motion-ease) both;
 }
 
 .page-kicker {
@@ -302,11 +429,12 @@ a:hover { text-decoration: underline; }
 }
 .page-header {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: space-between;
   gap: var(--space-4);
   flex-wrap: wrap;
 }
+.page-header-actions { display: flex; align-items: center; gap: var(--space-2); }
 
 .section-title {
   display: flex;
@@ -328,6 +456,15 @@ a:hover { text-decoration: underline; }
   color: var(--text-3);
 }
 
+/* iOS large-title pattern: on phones the page title is big and the
+   kicker/subtitle get out of the way. */
+@media (max-width: 760px) {
+  .page-kicker { display: none; }
+  .page-title { font-size: 30px; letter-spacing: -0.02em; margin-bottom: 2px; }
+  .page-subtitle { font-size: 13px; }
+  .page-shell { gap: var(--space-4); }
+}
+
 /* Empty-state block */
 .empty-state {
   display: grid;
@@ -347,30 +484,46 @@ a:hover { text-decoration: underline; }
   color: var(--accent);
   font-size: 26px;
 }
+.empty-state .empty-icon.warn { background: var(--warning-soft); color: var(--warning); }
 .empty-state .empty-title { font-size: var(--fs-md); font-weight: 700; color: var(--text); }
 .empty-state .empty-desc  { font-size: var(--fs-sm); max-width: 360px; line-height: var(--lh-base); }
 
-/* ─────────────────────────────────────────────
-   7. View transition
-   ───────────────────────────────────────────── */
-.view-slide-fade-enter-active,
-.view-slide-fade-leave-active {
-  transition:
-    opacity var(--motion-normal) var(--motion-ease),
-    transform var(--motion-normal) var(--motion-ease);
+/* Skeleton shimmer shared by list + dashboard */
+.skeleton-block { position: relative; overflow: hidden; border-radius: var(--radius-pill); background: var(--card-2); }
+.skeleton-shimmer { position: relative; overflow: hidden; }
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+  animation: skeleton-shimmer 1.15s ease-in-out infinite;
 }
-.view-slide-fade-enter-from { opacity: 0; transform: translateY(10px); }
-.view-slide-fade-leave-to   { opacity: 0; transform: translateY(-6px); }
 
-@keyframes page-enter {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
+/* Staggered entrance for card grids: set --i on each item. */
+.stagger-in {
+  animation: rise-in var(--motion-slow) var(--motion-ease) both;
+  animation-delay: calc(min(var(--i, 0), 10) * 35ms);
 }
+
+/* ─────────────────────────────────────────────
+   7. Motion primitives
+   ───────────────────────────────────────────── */
+@keyframes page-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+.collapse-fade-enter-active, .collapse-fade-leave-active { transition: opacity 180ms ease, transform 180ms ease; }
+.collapse-fade-enter-from, .collapse-fade-leave-to { opacity: 0; transform: translateY(-4px); }
+
 @keyframes fade-in   { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes rise-in   { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes scale-in  { from { opacity: 0; transform: scale(0.96) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
-@keyframes slide-in-right { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @keyframes spin       { to { transform: rotate(360deg); } }
-@keyframes pulse-dot  { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes pulse-ring { 0% { transform: scale(1); opacity: 0.55; } 80%, 100% { transform: scale(2.8); opacity: 0; } }
+@keyframes skeleton-shimmer { 100% { transform: translateX(100%); } }
+@keyframes sheet-up   { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes sheet-down { from { transform: translateY(0); } to { transform: translateY(100%); } }
+
+.spin-icon { animation: spin 0.8s linear infinite; }
 
 /* ─────────────────────────────────────────────
    8. Scrollbars (thin variant for dense containers)
@@ -386,9 +539,29 @@ a:hover { text-decoration: underline; }
 }
 .scroll-thin::-webkit-scrollbar-thumb:hover { background: var(--accent-ring); background-clip: padding-box; }
 
+/* Horizontal scroller that hides its bar (chip rows, process tabs) */
+.scroll-x {
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.scroll-x::-webkit-scrollbar { display: none; }
+
 /* ─────────────────────────────────────────────
    9. Element Plus — flat re-skin
    ───────────────────────────────────────────── */
+
+/* Touch devices get HIG-sized controls everywhere. */
+@media (pointer: coarse) {
+  :root {
+    --el-component-size: 40px;
+    --el-component-size-small: 32px;
+    --el-component-size-large: 46px;
+  }
+  .el-button--small { padding: 8px 12px; }
+}
 
 /* Buttons */
 .el-button {
@@ -401,31 +574,43 @@ a:hover { text-decoration: underline; }
     border-color var(--motion-fast) var(--motion-ease),
     color var(--motion-fast) var(--motion-ease);
 }
-.el-button:not(.is-text):not(.is-link):active { transform: scale(0.97); }
+.el-button:not(.is-text):not(.is-link):not(.is-disabled):active { transform: scale(0.97); }
 
 .el-button--primary {
   background: var(--accent);
   border-color: transparent;
 }
-.el-button--primary:hover,
-.el-button--primary:focus {
-  background: var(--accent-2);
-  border-color: transparent;
-}
+.el-button--primary:focus { background: var(--accent); border-color: transparent; }
 
-.el-button--default:not(.is-text):not(.is-link) {
+/* Untyped buttons. Note: Element's `el-button--default` is the *size*
+   modifier, not a type, so it must not be used to target neutral buttons. */
+.el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info):not(.is-text):not(.is-link) {
   background: transparent;
   border-color: var(--border);
   color: var(--text);
 }
-.el-button--default:not(.is-text):not(.is-link):hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
 .el-button.is-text { color: var(--text-2); }
-.el-button.is-text:hover { color: var(--accent); background: var(--accent-soft); }
 .el-button--danger.is-text { color: var(--danger); }
-.el-button--danger.is-text:hover { color: var(--danger); background: var(--danger-soft); }
+
+@media (hover: hover) {
+  .el-button--primary:hover { background: var(--accent-2); border-color: transparent; }
+  .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info):not(.is-text):not(.is-link):not(.is-disabled):hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .el-button.is-text:hover { color: var(--accent); background: var(--accent-soft); }
+  .el-button--danger.is-text:hover { color: var(--danger); background: var(--danger-soft); }
+}
+/* Undo Element's sticky :hover/:focus tint on touch screens. */
+@media (hover: none) {
+  .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info):not(.is-text):not(.is-link):focus,
+  .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info):not(.is-text):not(.is-link):hover {
+    border-color: var(--border);
+    color: var(--text);
+    background: transparent;
+  }
+  .el-button--primary:hover { background: var(--accent); }
+}
 
 /* Inputs / textareas / selects */
 .el-input__wrapper,
@@ -448,6 +633,8 @@ a:hover { text-decoration: underline; }
 .el-textarea__inner { color: var(--text) !important; font-family: inherit !important; }
 .el-input__inner::placeholder,
 .el-textarea__inner::placeholder { color: var(--text-3) !important; }
+/* Element's search inputs get the native iOS clear button — hide it, el-input has its own. */
+input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 
 .el-form-item__label { color: var(--text-2); font-weight: 600; }
 
@@ -463,18 +650,24 @@ a:hover { text-decoration: underline; }
 .el-tag--info    { background: var(--card-2);       color: var(--text-2); border-color: transparent; }
 .el-tag--primary { background: var(--accent-soft);  color: var(--accent); border-color: transparent; }
 
-.el-radio-button__inner { border-radius: 0; }
-.el-radio-button:first-child .el-radio-button__inner { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
-.el-radio-button:last-child .el-radio-button__inner  { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
-
 .el-divider { border-color: var(--border); }
 .el-empty__description { color: var(--text-2); }
 .el-checkbox__inner, .el-radio__inner { border-color: var(--border-strong); }
 
+/* Dropdown menus */
+.el-dropdown-menu { padding: 6px; }
+.el-dropdown-menu__item { border-radius: var(--radius-xs); gap: 4px; }
+.el-dropdown-menu__item.is-danger { color: var(--danger); }
+@media (pointer: coarse) {
+  .el-dropdown-menu__item { min-height: var(--touch); font-size: 15px; }
+}
+
 /* ─────────────────────────────────────────────
-   10. Dialog (flat card)
+   10. Dialog (flat card → bottom sheet on phones)
    ───────────────────────────────────────────── */
 .panel-dialog.el-dialog {
+  --el-dialog-padding-primary: 0;
+  max-width: calc(100vw - 32px);
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
   background: var(--card);
@@ -485,6 +678,7 @@ a:hover { text-decoration: underline; }
 .panel-dialog .el-dialog__title  { font-weight: 700; color: var(--text); font-size: var(--fs-md); }
 .panel-dialog .el-dialog__body   { padding: var(--space-2) var(--space-6) var(--space-4); color: var(--text); }
 .panel-dialog .el-dialog__footer { padding: var(--space-3) var(--space-6) var(--space-5); }
+.panel-dialog .el-dialog__headerbtn { top: 6px; right: 6px; width: var(--touch); height: var(--touch); }
 .panel-dialog .el-dialog__headerbtn .el-dialog__close { color: var(--text-2); }
 .panel-dialog .el-dialog__headerbtn:hover .el-dialog__close { color: var(--accent); }
 
@@ -493,6 +687,7 @@ a:hover { text-decoration: underline; }
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
 }
 .runtime-dialog .el-dialog__body { overflow: auto; flex: 1; min-height: 0; }
 .runtime-dialog .el-dialog__footer {
@@ -502,21 +697,82 @@ a:hover { text-decoration: underline; }
   gap: var(--space-3);
   flex: 0 0 auto;
 }
-.panel-dialog.runtime-dialog .el-dialog__footer { padding: var(--space-3) var(--space-6) var(--space-5); }
 
-/* Confirm dialogs (ElMessageBox) — restyled to match the same card language */
+@media (max-width: 640px) {
+  /* Every dialog becomes an iOS-style sheet anchored to the bottom. */
+  .el-overlay-dialog { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+  .dialog-fade-enter-active .el-overlay-dialog { animation: sheet-up 380ms var(--sheet-ease); }
+  .dialog-fade-leave-active .el-overlay-dialog { animation: sheet-down 260ms var(--ease-standard) forwards; }
+
+  .panel-dialog.el-dialog,
+  .runtime-dialog.el-dialog {
+    width: 100% !important;
+    max-width: 100%;
+    margin: 0 !important;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - var(--safe-top) - 12px);
+    border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+    border-width: 1px 0 0;
+    padding-bottom: var(--safe-bottom);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+  }
+  /* Grabber */
+  .panel-dialog.el-dialog::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    width: 36px;
+    height: 5px;
+    margin-left: -18px;
+    border-radius: var(--radius-pill);
+    background: var(--border-strong);
+  }
+  .panel-dialog .el-dialog__header { padding: 22px var(--space-5) var(--space-2); text-align: center; }
+  .panel-dialog .el-dialog__title { font-size: 17px; }
+  .panel-dialog .el-dialog__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: var(--space-2) var(--space-5) var(--space-4);
+  }
+  .panel-dialog .el-dialog__footer {
+    display: flex;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5) var(--space-4);
+    border-top: 1px solid var(--border);
+  }
+  .panel-dialog .el-dialog__footer .el-button { flex: 1; margin: 0; }
+}
+
+/* Confirm dialogs (ElMessageBox) — iOS alert proportions on phones */
 .panel-confirm.el-message-box {
+  max-width: calc(100vw - 48px);
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
   background: var(--card);
   box-shadow: var(--shadow-modal);
-  padding: var(--space-2) 0;
+  padding: var(--space-5);
 }
 .panel-confirm .el-message-box__title { color: var(--text); font-weight: 700; font-size: var(--fs-md); }
 .panel-confirm .el-message-box__content { color: var(--text-2); font-size: var(--fs-sm); line-height: var(--lh-base); }
-.panel-confirm .el-message-box__btns .el-button { border-radius: var(--radius-sm); }
+.panel-confirm .el-message-box__btns { padding-top: var(--space-4); gap: var(--space-2); }
+.panel-confirm .el-message-box__btns .el-button { border-radius: var(--radius-sm); margin: 0; }
 .panel-confirm .el-message-box__headerbtn .el-message-box__close { color: var(--text-2); }
 .panel-confirm.el-message-box--center .el-message-box__status { display: none; }
+@media (max-width: 640px) {
+  .panel-confirm.el-message-box { width: 300px; text-align: center; }
+  .panel-confirm .el-message-box__header { justify-content: center; }
+  .panel-confirm .el-message-box__headerbtn { display: none; }
+  .panel-confirm .el-message-box__container { justify-content: center; }
+  .panel-confirm .el-message-box__status { display: none; }
+  .panel-confirm .el-message-box__btns { display: flex; flex-direction: column-reverse; }
+  .panel-confirm .el-message-box__btns .el-button { width: 100%; height: var(--touch); }
+}
 
 /* ─────────────────────────────────────────────
    10b. Drawer — in-context editing surface
@@ -528,6 +784,9 @@ a:hover { text-decoration: underline; }
 }
 .panel-drawer .el-drawer__header { display: none; }
 .panel-drawer .el-drawer__body { padding: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+@media (max-width: 760px) {
+  .panel-drawer.el-drawer { border-left: none; }
+}
 
 /* ─────────────────────────────────────────────
    11. Loading overlay (Element)

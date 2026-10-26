@@ -1,15 +1,19 @@
 <template>
-  <div class="chart-wrapper">
-    <canvas ref="canvasRef"></canvas>
+  <div class="chart-wrapper" :style="{ height: `${height}px` }">
+    <canvas ref="canvasRef" :aria-label="label" role="img"></canvas>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount, watch } from "vue";
-import { Chart, registerables } from "chart.js";
+import {
+  Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip
+} from "chart.js";
 import { useTheme } from "../../composables/useTheme.js";
+import { formatBytes } from "../../utils/formatters.js";
 
-Chart.register(...registerables);
+// Register only what a line chart needs (registerables pulls in every chart type).
+Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip);
 
 const props = defineProps({
   history: { type: Array, default: () => [] },
@@ -17,7 +21,10 @@ const props = defineProps({
   label: { type: String, default: "" },
   // Name of a CSS custom property (e.g. "--accent"); a "-soft" variant of the
   // same token is used for the fill when present.
-  color: { type: String, default: "--accent" }
+  color: { type: String, default: "--accent" },
+  // "bytes" formats the axis/tooltip as KB/MB.
+  unit: { type: String, default: "" },
+  height: { type: Number, default: 180 }
 });
 
 const { state: themeState } = useTheme();
@@ -25,28 +32,7 @@ const canvasRef = ref(null);
 let chartInstance = null;
 
 function resolveToken(name) {
-  if (typeof window === "undefined") return "";
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-function resolveColors() {
-  const solid = resolveToken(props.color) || "#2a6df6";
-  const soft = resolveToken(`${props.color}-soft`) || solid;
-  return { solid, soft };
-}
-
-function buildChartData(history) {
-  const labels = history.map((h) => {
-    const d = new Date(h.time);
-    return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  });
-  const values = history.map((h) => {
-    const v = h?.parsed?.[props.dataKey];
-    if (v === "—" || v === undefined) return 0;
-    const num = parseMetricNumber(v);
-    return Number.isNaN(num) ? 0 : num;
-  });
-  return { labels, values };
 }
 
 function parseMetricNumber(value) {
@@ -58,12 +44,38 @@ function parseMetricNumber(value) {
   return Number(match[1]) * (multipliers[unit] || 1);
 }
 
-function renderChart() {
-  if (!canvasRef.value || !props.history?.length) return;
-  const { labels, values } = buildChartData(props.history);
-  const { solid, soft } = resolveColors();
-  if (chartInstance) chartInstance.destroy();
+function buildChartData(history) {
+  const labels = history.map((h) =>
+    new Date(h.time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  );
+  const values = history.map((h) => {
+    const v = h?.parsed?.[props.dataKey];
+    if (v === "—" || v === undefined) return 0;
+    const num = parseMetricNumber(v);
+    return Number.isNaN(num) ? 0 : num;
+  });
+  return { labels, values };
+}
 
+function formatValue(value) {
+  return props.unit === "bytes" ? formatBytes(Number(value)) : String(value);
+}
+
+function themeColors() {
+  const solid = resolveToken(props.color) || "#2a6df6";
+  return {
+    solid,
+    soft: resolveToken(`${props.color}-soft`) || solid,
+    grid: resolveToken("--border") || "rgba(127,127,127,0.12)",
+    tick: resolveToken("--text-3") || "#8b93a1"
+  };
+}
+
+function createChart() {
+  if (!canvasRef.value) return;
+  const { labels, values } = buildChartData(props.history);
+  const colors = themeColors();
+  chartInstance?.destroy();
   chartInstance = new Chart(canvasRef.value, {
     type: "line",
     data: {
@@ -71,33 +83,60 @@ function renderChart() {
       datasets: [{
         label: props.label,
         data: values,
-        borderColor: solid,
-        backgroundColor: soft,
+        borderColor: colors.solid,
+        backgroundColor: colors.soft,
         fill: true,
-        tension: 0.3,
-        pointRadius: 2,
+        tension: 0.35,
+        pointRadius: 0,
         pointHoverRadius: 4,
+        pointHitRadius: 12,
         borderWidth: 2
       }]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { display: !!props.label } },
+      animation: { duration: 300 },
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          displayColors: false,
+          callbacks: { label: (ctx) => `${props.label}: ${formatValue(ctx.parsed.y)}` }
+        }
+      },
       scales: {
-        x: { ticks: { maxTicksLimit: 8, font: { size: 10 } }, grid: { display: false } },
-        y: { beginAtZero: true, ticks: { font: { size: 10 } }, grid: { color: resolveToken("--border") || "rgba(255,255,255,0.05)" } }
+        x: { ticks: { maxTicksLimit: 5, maxRotation: 0, font: { size: 10 }, color: colors.tick }, grid: { display: false }, border: { display: false } },
+        y: {
+          beginAtZero: true,
+          ticks: { maxTicksLimit: 4, font: { size: 10 }, color: colors.tick, callback: (v) => formatValue(v) },
+          grid: { color: colors.grid },
+          border: { display: false }
+        }
       }
     }
   });
 }
 
-watch(() => props.history, renderChart, { deep: true });
-watch(() => themeState.darkMode, renderChart);
-onMounted(renderChart);
-onBeforeUnmount(() => { if (chartInstance) chartInstance.destroy(); });
+// Update data in place instead of rebuilding the chart on every sample:
+// avoids the flash and keeps the line animating smoothly.
+function updateChart() {
+  if (!chartInstance) {
+    createChart();
+    return;
+  }
+  const { labels, values } = buildChartData(props.history);
+  chartInstance.data.labels = labels;
+  chartInstance.data.datasets[0].data = values;
+  chartInstance.update();
+}
+
+watch(() => props.history, updateChart);
+watch(() => themeState.darkMode, () => requestAnimationFrame(createChart));
+onMounted(createChart);
+onBeforeUnmount(() => chartInstance?.destroy());
 </script>
 
 <style scoped>
-.chart-wrapper { width: 100%; height: 200px; }
+.chart-wrapper { position: relative; width: 100%; }
 </style>

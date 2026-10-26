@@ -1,44 +1,44 @@
 import { reactive } from "vue";
-import { useApi } from "./useApi.js";
+import { setUnauthorizedHandler, useApi } from "./useApi.js";
+import { useToast } from "./useToast.js";
 
 const state = reactive({
   authenticated: false,
+  // false until the first /api/auth/me answers, so the UI can show a neutral
+  // splash instead of flashing the login form for signed-in users.
+  checked: false,
   user: "",
   loginForm: { username: "", password: "" }
 });
 
-let pollTimer = null;
+function setAuthenticated(authenticated, user = "") {
+  state.authenticated = authenticated;
+  state.user = user;
+  if (!authenticated) {
+    state.loginForm.password = "";
+  }
+}
+
+setUnauthorizedHandler(() => {
+  if (!state.authenticated) return;
+  setAuthenticated(false);
+  useToast().pushToast("登录已过期，请重新登录", "warning");
+});
 
 export function useAuth() {
   const { api, notify } = useApi();
 
-  function clearPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function setAuthenticated(authenticated, user = "") {
-    state.authenticated = authenticated;
-    state.user = user;
-    if (!authenticated) {
-      clearPolling();
-    }
-  }
-
   async function checkSession() {
     try {
       const me = await api("/api/auth/me");
-      if (me?.config?.auth?.username) {
-        state.loginForm.username = me.config.auth.username;
-      }
-      if (me.authenticated) {
+      if (me?.authenticated) {
         setAuthenticated(true, me.user);
         return true;
       }
     } catch (_) {
       // not authenticated
+    } finally {
+      state.checked = true;
     }
     setAuthenticated(false);
     return false;
@@ -55,16 +55,13 @@ export function useAuth() {
   }
 
   async function logout() {
-    await api("/api/auth/logout", { method: "POST" });
-    setAuthenticated(false);
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } finally {
+      // Even if the session is already gone server-side, leave the app.
+      setAuthenticated(false);
+    }
     notify("已退出登录", "info");
-  }
-
-  async function changePassword(currentPassword, newPassword) {
-    return api("/api/auth/password", {
-      method: "POST",
-      body: JSON.stringify({ currentPassword, newPassword })
-    });
   }
 
   return {
@@ -72,8 +69,6 @@ export function useAuth() {
     checkSession,
     login,
     logout,
-    changePassword,
-    setAuthenticated,
-    clearPolling
+    setAuthenticated
   };
 }

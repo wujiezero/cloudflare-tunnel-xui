@@ -1,66 +1,101 @@
-import { reactive, computed } from "vue";
+import { reactive, computed, watch } from "vue";
 import { useApi } from "./useApi.js";
-import { normalizeMappings, getMappingsSignature } from "../utils/formatters.js";
+import { useCloudflared } from "./useCloudflared.js";
+import { getMappingsSignature, getTunnelHealth } from "../utils/formatters.js";
+
+const PREFS_KEY = "cf_tunnel_xui.tunnelListPrefs";
+
+function readPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+const prefs = readPrefs();
 
 const state = reactive({
   tunnels: [],
   tunnelsLoading: false,
+  // null = unknown yet, false = Cloudflare credentials missing.
+  configured: null,
+  loadError: "",
+  lastLoadedAt: 0,
   tunnelSearch: "",
-  tunnelStatusFilter: "all",
-  tunnelSort: "name",
-  tunnelSortOrder: "asc",
+  tunnelStatusFilter: ["all", "online", "offline"].includes(prefs.filter) ? prefs.filter : "all",
+  tunnelSort: prefs.sort || "name",
+  tunnelSortOrder: prefs.order === "desc" ? "desc" : "asc",
   tunnelSelection: [],
   batchActionLoading: false
 });
 
-const filteredTunnels = computed(() => {
-  let list = [...state.tunnels];
+// Remember sort/filter between visits (per browser only).
+watch(
+  () => [state.tunnelStatusFilter, state.tunnelSort, state.tunnelSortOrder],
+  ([filter, sort, order]) => {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify({ filter, sort, order })); } catch (_) {}
+  }
+);
 
-  // Search filter
+const SORT_FIELDS = {
+  name: (t) => (t.name || "").toLowerCase(),
+  status: (t) => getTunnelHealth(t, runningIds()).rank,
+  connections: (t) => Number(t.connections || 0),
+  mappings: (t) => t.configuration?.mappings?.length || 0,
+  createdAt: (t) => t.createdAt || ""
+};
+
+function runningIds() {
+  return useCloudflared().runningTunnelIds.value;
+}
+
+function tunnelMatchesQuery(tunnel, q) {
+  if (!q) return true;
+  if ((tunnel.name || "").toLowerCase().includes(q)) return true;
+  if ((tunnel.id || "").toLowerCase().includes(q)) return true;
+  // The search box promises "名称或域名": also match route hostnames/services.
+  return (tunnel.configuration?.mappings || []).some((m) =>
+    (m.hostname || "").toLowerCase().includes(q) || (m.service || "").toLowerCase().includes(q)
+  );
+}
+
+const searchedTunnels = computed(() => {
   const q = state.tunnelSearch.trim().toLowerCase();
-  if (q) {
-    list = list.filter((t) => {
-      const name = (t.name || "").toLowerCase();
-      const id = (t.id || "").toLowerCase();
-      return name.includes(q) || id.includes(q);
-    });
-  }
+  return state.tunnels.filter((t) => tunnelMatchesQuery(t, q));
+});
 
-  // Status filter
+const statusCounts = computed(() => {
+  const running = runningIds();
+  let online = 0;
+  for (const t of searchedTunnels.value) {
+    if (getTunnelHealth(t, running).online) online += 1;
+  }
+  return { all: searchedTunnels.value.length, online, offline: searchedTunnels.value.length - online };
+});
+
+const filteredTunnels = computed(() => {
+  const running = runningIds();
+  let list = searchedTunnels.value;
+
   if (state.tunnelStatusFilter === "online") {
-    list = list.filter((t) => t.status === "healthy");
+    list = list.filter((t) => getTunnelHealth(t, running).online);
   } else if (state.tunnelStatusFilter === "offline") {
-    list = list.filter((t) => t.status !== "healthy");
+    list = list.filter((t) => !getTunnelHealth(t, running).online);
   }
 
-  // Sort
-  const field = state.tunnelSort;
+  const read = SORT_FIELDS[state.tunnelSort] || SORT_FIELDS.name;
   const dir = state.tunnelSortOrder === "asc" ? 1 : -1;
-  list.sort((a, b) => {
-    let va, vb;
-    if (field === "name") {
-      va = (a.name || "").toLowerCase();
-      vb = (b.name || "").toLowerCase();
-    } else if (field === "status") {
-      va = a.status === "healthy" ? 1 : 0;
-      vb = b.status === "healthy" ? 1 : 0;
-    } else if (field === "connections") {
-      va = Number(a.connections || 0);
-      vb = Number(b.connections || 0);
-    } else if (field === "mappings") {
-      va = (a.configuration?.mappings?.length || 0);
-      vb = (b.configuration?.mappings?.length || 0);
-    } else if (field === "createdAt") {
-      va = a.createdAt || "";
-      vb = b.createdAt || "";
-    }
+  return [...list].sort((a, b) => {
+    const va = read(a);
+    const vb = read(b);
     if (va < vb) return -1 * dir;
     if (va > vb) return 1 * dir;
     return 0;
   });
-
-  return list;
 });
+
+let loadInFlight = null;
 
 export function useTunnels() {
   const { api, notify } = useApi();
@@ -77,10 +112,6 @@ export function useTunnels() {
       };
     }
     if (!tunnel.ui.originTests) tunnel.ui.originTests = {};
-    if (typeof tunnel.ui.mappingSignature !== "string") tunnel.ui.mappingSignature = "";
-    if (typeof tunnel.ui.publishStatusLoading !== "boolean") tunnel.ui.publishStatusLoading = false;
-    if (typeof tunnel.ui.publishStatusError !== "string") tunnel.ui.publishStatusError = "";
-    if (!("publishStatus" in tunnel.ui)) tunnel.ui.publishStatus = null;
 
     if (Array.isArray(tunnel.configuration?.mappings)) {
       tunnel.configuration.mappings = tunnel.configuration.mappings.map((m) => ({
@@ -95,17 +126,61 @@ export function useTunnels() {
     return tunnel;
   }
 
-  async function loadTunnels() {
-    state.tunnelsLoading = true;
-    try {
-      const payload = await api("/api/tunnels");
-      state.tunnels = (payload.items || []).map((item) => ensureTunnelUi(item));
-    } catch (error) {
-      state.tunnels = [];
-      notify(error.message || "Tunnel 列表加载失败", "error");
-    } finally {
-      state.tunnelsLoading = false;
+  // Update existing tunnel objects in place so background refreshes keep
+  // object identity (list animations, open editor drawer) and never clobber
+  // routes that are being edited (`ui.editing` is set by the drawer).
+  function mergeTunnels(items) {
+    const byId = new Map(state.tunnels.map((t) => [t.id, t]));
+    return items.map((item) => {
+      const current = byId.get(item.id);
+      if (!current) return ensureTunnelUi(item);
+      const { configuration, ...rest } = item;
+      Object.assign(current, rest);
+      if (!current.ui?.editing) {
+        current.configuration = configuration;
+        ensureTunnelUi(current);
+      }
+      return current;
+    });
+  }
+
+  /**
+   * Loads the tunnel list. Concurrent callers share one request.
+   * `silent` (background refresh) keeps the current list on failure and
+   * never toggles the skeleton.
+   */
+  function loadTunnels({ silent = false } = {}) {
+    if (loadInFlight) return loadInFlight;
+    if (!silent) state.tunnelsLoading = true;
+    loadInFlight = (async () => {
+      try {
+        const payload = await api("/api/tunnels");
+        state.configured = payload.configured !== false;
+        state.tunnels = mergeTunnels(payload.items || []);
+        state.loadError = "";
+        state.lastLoadedAt = Date.now();
+        const known = new Set(state.tunnels.map((t) => t.id));
+        state.tunnelSelection = state.tunnelSelection.filter((id) => known.has(id));
+      } catch (error) {
+        if (error.status === 401) return;
+        state.loadError = error.message || "Tunnel 列表加载失败";
+        if (!silent) {
+          notify(state.loadError, "error");
+        }
+      } finally {
+        state.tunnelsLoading = false;
+        loadInFlight = null;
+      }
+    })();
+    return loadInFlight;
+  }
+
+  /** For view mounts: reuse a list fetched moments ago (e.g. by app hydration). */
+  function ensureTunnelsLoaded(maxAgeMs = 15000) {
+    if (state.lastLoadedAt && Date.now() - state.lastLoadedAt < maxAgeMs) {
+      return Promise.resolve();
     }
+    return loadTunnels();
   }
 
   async function createTunnel(form) {
@@ -113,17 +188,8 @@ export function useTunnels() {
       method: "POST",
       body: JSON.stringify({ name: form.name, tunnelSecret: form.tunnelSecret || undefined })
     });
-    await loadTunnels();
+    await loadTunnels({ silent: true });
     notify("Tunnel 创建成功");
-    return payload;
-  }
-
-  async function renameTunnel(tunnelId, name) {
-    const payload = await api(`/api/tunnels/${encodeURIComponent(tunnelId)}`, {
-      method: "PUT",
-      body: JSON.stringify({ name })
-    });
-    notify("Tunnel 已重命名");
     return payload;
   }
 
@@ -143,24 +209,28 @@ export function useTunnels() {
       credentials: "same-origin"
     });
     if (!response.ok) {
-      const err = await response.json().catch(() => ({ message: "Export failed" }));
+      const err = await response.json().catch(() => ({ message: "导出失败" }));
       throw new Error(err.message);
     }
     const blob = await response.blob();
+    const disposition = response.headers.get("content-disposition") || "";
+    const filename = /filename="?([^";]+)"?/.exec(disposition)?.[1] || "cloudflare-tunnels-export.json";
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "cloudflare-tunnels-export.json";
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // iOS Safari reads the blob asynchronously; revoking immediately can
+    // cancel the download sheet.
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
     notify("Tunnel 配置已导出");
   }
 
   async function importTunnels(jsonStr) {
     if (!jsonStr.trim()) {
-      notify("请粘贴要导入的 JSON 数据。", "warning");
+      notify("请粘贴或选择要导入的 JSON 数据。", "warning");
       return null;
     }
     let importData;
@@ -172,27 +242,32 @@ export function useTunnels() {
     }
     const result = await api("/api/tunnels/import", {
       method: "POST",
-      body: JSON.stringify(importData)
+      body: JSON.stringify(importData),
+      timeout: 120000
     });
     const msg = `导入完成：新建 ${result.created || 0} 个，更新 ${result.updated || 0} 个` +
       (result.errors?.length ? `，${result.errors.length} 个失败` : "");
     notify(msg, result.errors?.length ? "warning" : "success");
-    await loadTunnels();
+    await loadTunnels({ silent: true });
     return result;
   }
 
-  async function batchAction(action) {
-    const ids = [...state.tunnelSelection];
-    if (!ids.length) return;
+  async function batchAction(action, ids = [...state.tunnelSelection]) {
+    if (!ids.length) return null;
     state.batchActionLoading = true;
     try {
       const result = await api("/api/tunnels/batch", {
         method: "POST",
-        body: JSON.stringify({ action, tunnelIds: ids })
+        body: JSON.stringify({ action, tunnelIds: ids }),
+        timeout: 120000
       });
-      notify(`批量操作完成：${result.success || 0} 个成功${result.failed > 0 ? `，${result.failed} 个失败` : ""}`);
-      await loadTunnels();
-      state.tunnelSelection = [];
+      const failures = (result.results || []).filter((item) => !item.success);
+      const failedText = failures.length
+        ? `，${failures.length} 个失败（${failures[0].error}${failures.length > 1 ? " 等" : ""}）`
+        : "";
+      notify(`批量操作完成：${result.success || 0} 个成功${failedText}`, failures.length ? "warning" : "success");
+      await loadTunnels({ silent: true });
+      state.tunnelSelection = failures.map((item) => item.tunnelId);
       return result;
     } finally {
       state.batchActionLoading = false;
@@ -226,12 +301,14 @@ export function useTunnels() {
   }
 
   async function saveMappings(tunnel, mappings) {
-    const payload = await api(`/api/tunnels/${tunnel.id}/configuration`, {
+    const payload = await api(`/api/tunnels/${encodeURIComponent(tunnel.id)}/configuration`, {
       method: "PUT",
-      body: JSON.stringify({ mappings })
+      body: JSON.stringify({ mappings }),
+      timeout: 60000
     });
     const configuration = payload.configuration || payload;
     tunnel.configuration = configuration;
+    ensureTunnelUi(tunnel);
     tunnel.ui.mappingDirty = false;
     tunnel.ui.originTests = {};
     tunnel.ui.mappingSignature = getMappingsSignature(configuration.mappings || []);
@@ -239,29 +316,27 @@ export function useTunnels() {
   }
 
   async function checkPublishStatus(tunnelId) {
-    const payload = await api(`/api/tunnels/${tunnelId}/publish-status`);
-    return payload;
+    return api(`/api/tunnels/${encodeURIComponent(tunnelId)}/publish-status`, { timeout: 60000 });
   }
 
   async function syncDns(tunnelId) {
-    const payload = await api(`/api/tunnels/${tunnelId}/dns-sync`, { method: "POST" });
-    return payload;
+    return api(`/api/tunnels/${encodeURIComponent(tunnelId)}/dns-sync`, { method: "POST", timeout: 60000 });
   }
 
   async function testOrigin(tunnelId, service, originRequest) {
-    const payload = await api(`/api/tunnels/${tunnelId}/origin-test`, {
+    return api(`/api/tunnels/${encodeURIComponent(tunnelId)}/origin-test`, {
       method: "POST",
       body: JSON.stringify({ service, originRequest })
     });
-    return payload;
   }
 
   return {
     state,
     filteredTunnels,
+    statusCounts,
     loadTunnels,
+    ensureTunnelsLoaded,
     createTunnel,
-    renameTunnel,
     deleteTunnel,
     exportTunnels,
     importTunnels,

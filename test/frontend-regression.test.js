@@ -53,14 +53,12 @@ test("Docker image installs dependencies from the lockfile", () => {
   assert.match(dockerfile, /npm\s+ci\s+--omit=dev/);
 });
 
-test("loading overlay is scoped to the app content area", () => {
+test("dead global loading overlay is gone and the layout scrolls the document", () => {
   const layout = read("src/frontend/components/layout/AppLayout.vue");
-  const loading = read("src/frontend/components/common/GlobalLoading.vue");
 
-  assert.doesNotMatch(loading, /teleport\s+to=["']body["']/);
-  assert.match(layout, /<GlobalLoading\s*\/>/);
-  assert.match(layout, /class="content-area"/);
-  assert.match(loading, /position:\s*absolute/);
+  assert.ok(!fs.existsSync(path.join(root, "src/frontend/components/common/GlobalLoading.vue")));
+  assert.doesNotMatch(layout, /GlobalLoading/);
+  assert.match(layout, /class="content-area content-texture"/);
 });
 
 test("dashboard uses skeleton loading instead of a full loading mask", () => {
@@ -75,30 +73,29 @@ test("dashboard page uses one spacing system for cards and sections", () => {
   const dashboard = read("src/frontend/views/DashboardView.vue");
 
   assert.match(dashboard, /--dashboard-gap:\s*20px/);
-  assert.match(dashboard, /--dashboard-card-gap:\s*16px/);
+  assert.match(dashboard, /--dashboard-card-gap:\s*14px/);
   assert.match(dashboard, /\.dashboard-page\s*\{[^}]*gap:\s*var\(--dashboard-gap\)/s);
   assert.match(dashboard, /\.status-grid\s*\{[^}]*margin:\s*0/s);
-  assert.match(dashboard, /\.chart-section\s*\{[^}]*margin:\s*0/s);
   assert.match(dashboard, /\.tunnel-overview\s*\{[^}]*gap:\s*var\(--dashboard-card-gap\)/s);
   assert.doesNotMatch(dashboard, /<el-divider\s*\/>/);
 });
 
-test("authenticated shell bounds the viewport and scrolls inside content area", () => {
+test("authenticated shell lets the document scroll (iOS toolbar collapse, tap-to-top)", () => {
   const layout = read("src/frontend/components/layout/AppLayout.vue");
+  const globalCss = read("src/frontend/styles/global.css");
+  const sidebar = read("src/frontend/components/layout/AppSidebar.vue");
 
-  assert.match(layout, /\.app-layout\s*\{[^}]*height:\s*100vh/s);
-  assert.match(layout, /\.app-layout\s*\{[^}]*overflow:\s*hidden/s);
-  assert.match(layout, /\.content-area\s*\{[^}]*min-height:\s*0/s);
-  assert.match(layout, /\.content-area\s*\{[^}]*overflow-y:\s*auto/s);
-  assert.match(layout, /\.content-area\s*\{[^}]*overscroll-behavior:\s*contain/s);
-  assert.match(layout, /\.content-area\s*\{[^}]*padding:\s*20px 4px 24px 0/s);
+  assert.doesNotMatch(globalCss, /html,\s*body,\s*#app\s*\{[^}]*overflow:\s*hidden/s);
+  assert.doesNotMatch(layout, /\.content-area\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.match(sidebar, /\.sidebar\s*\{[^}]*position:\s*sticky/s);
+  assert.match(layout, /var\(--safe-bottom\)/);
 });
 
 test("tunnel list uses skeleton loading instead of a full page loading mask", () => {
   const tunnelList = read("src/frontend/views/TunnelListView.vue");
 
   assert.doesNotMatch(tunnelList, /class="tunnels-page"\s+v-loading=/);
-  assert.match(tunnelList, /tunnel-list-skeleton/);
+  assert.match(tunnelList, /v-if="showSkeleton"/);
   assert.match(tunnelList, /skeleton-tunnel-card/);
 });
 
@@ -115,14 +112,16 @@ test("tunnel start and stop actions expose pending motion state", () => {
 test("stop actions require explicit confirmation before execution", () => {
   const tunnelList = read("src/frontend/views/TunnelListView.vue");
   const runtimeViewer = read("src/frontend/components/monitoring/RuntimeViewer.vue");
+  const dashboard = read("src/frontend/views/DashboardView.vue");
   const tunnels = read("src/frontend/composables/useTunnels.js");
 
   assert.match(tunnelList, /ElMessageBox/);
-  assert.match(tunnelList, /confirmStopAction/);
+  assert.match(tunnelList, /confirmAction/);
   assert.match(tunnelList, /确认停止 Tunnel/);
   assert.match(tunnelList, /确认批量停止/);
   assert.match(runtimeViewer, /ElMessageBox/);
   assert.match(runtimeViewer, /确认停止 Tunnel/);
+  assert.match(dashboard, /确认停止 Tunnel/);
   assert.match(tunnels, /tunnelIds:\s*ids/);
 });
 
@@ -134,7 +133,6 @@ test("runtime dialog footer uses a non-overlapping flex layout", () => {
   assert.match(runtimeViewer, /runtime-close-button/);
   assert.match(runtimeViewer, /white-space:\s*nowrap/);
   assert.match(globalCss, /\.runtime-dialog \.el-dialog__footer\s*\{[^}]*display:\s*flex/s);
-  assert.match(globalCss, /\.glass-dialog\.runtime-dialog \.el-dialog__footer/);
 });
 
 test("runtime metrics viewer exposes manual and timed refresh intervals", () => {
@@ -257,22 +255,26 @@ test("global design system exposes shared motion and surface primitives", () => 
 
   assert.match(globalCss, /--motion-fast:\s*150ms/);
   assert.match(globalCss, /--motion-normal:\s*220ms/);
-  assert.match(globalCss, /--surface-radius:\s*16px/);
+  assert.match(globalCss, /--surface-radius:\s*var\(--radius-lg\)/);
   assert.match(globalCss, /\.page-shell\s*\{/);
   assert.match(globalCss, /\.surface-card\s*\{/);
   assert.match(globalCss, /\.interactive-surface\s*\{/);
   assert.match(globalCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
-test("authenticated shell uses normalized app structure and route transitions", () => {
+test("authenticated shell switches to top bar + tab bar on phones", () => {
   const layout = read("src/frontend/components/layout/AppLayout.vue");
+  const tabbar = read("src/frontend/components/layout/AppTabbar.vue");
 
-  assert.match(layout, /class="app-layout liquid-shell"/);
-  assert.match(layout, /class="main-area scroll-thin"/);
-  assert.match(layout, /class="content-area"/);
-  assert.match(layout, /name="view-slide-fade"/);
-  assert.match(layout, /appear/);
-  assert.match(layout, /--motion-normal/);
+  assert.match(layout, /class="app-shell"/);
+  assert.match(layout, /<AppSidebar v-if="!viewport\.isMobile"/);
+  assert.match(layout, /<AppTopbar v-if="viewport\.isMobile"/);
+  assert.match(layout, /<AppTabbar v-if="viewport\.isMobile"/);
+  // Page entrance is a CSS keyframe, not a rAF-driven Vue <transition>.
+  assert.doesNotMatch(layout, /<transition\s/);
+  assert.match(read("src/frontend/styles/global.css"), /\.page-shell\s*\{[^}]*animation:\s*page-enter/s);
+  assert.match(tabbar, /var\(--safe-bottom\)/);
+  assert.match(tabbar, /keyboardOpen/);
 });
 
 test("sidebar uses text-safe controls and active motion indicator", () => {
@@ -280,9 +282,8 @@ test("sidebar uses text-safe controls and active motion indicator", () => {
 
   assert.doesNotMatch(sidebar, /☀️|🌙|🔧|🚀|⚙️/);
   assert.match(sidebar, /class="nav-indicator"/);
-  // Footer controls are icon + text buttons (theme toggle + logout).
-  assert.match(sidebar, /class="footer-btn theme-toggle"/);
-  assert.match(sidebar, /class="footer-btn logout"/);
+  assert.match(sidebar, /THEME_OPTIONS/);
+  assert.match(sidebar, /class="logout-btn"/);
 });
 
 test("main pages use shared page and surface classes", () => {
@@ -290,7 +291,6 @@ test("main pages use shared page and surface classes", () => {
     "src/frontend/views/DashboardView.vue",
     "src/frontend/views/TunnelListView.vue",
     "src/frontend/views/SettingsView.vue",
-    "src/frontend/views/TunnelCreateView.vue",
     "src/frontend/views/AboutView.vue"
   ];
 
@@ -311,7 +311,7 @@ test("tunnel editing happens in an in-context drawer instead of a separate page"
   assert.match(drawer, /<el-drawer/);
   assert.match(drawer, /surface-card/);
   assert.match(drawer, /before-close/);
-  assert.match(globalCss, /\.glass-drawer\.el-drawer\s*\{/s);
+  assert.match(globalCss, /\.panel-drawer\.el-drawer\s*\{/s);
 
   // The list opens the drawer locally rather than navigating away.
   assert.match(list, /TunnelEditorDrawer/);
@@ -332,7 +332,7 @@ test("dashboard tunnel loading handles missing Cloudflare credentials", () => {
   assert.match(server, /configured:\s*false/);
   assert.match(server, /请先在设置里填写 Cloudflare Account ID 和 API Token/);
   assert.match(tunnels, /catch\s*\(error\)/);
-  assert.match(tunnels, /state\.tunnels\s*=\s*\[\]/);
+  assert.match(tunnels, /state\.configured\s*=\s*payload\.configured\s*!==\s*false/);
 });
 
 test("Cloudflare credential test can fall back to real API capability checks", () => {
@@ -348,4 +348,42 @@ test("Docker build context excludes local secrets and runtime state", () => {
 
   assert.match(dockerignore, /^config\.json$/m);
   assert.match(dockerignore, /^\.cloudflared$/m);
+});
+
+test("iOS: viewport, safe areas, PWA metadata and no zoom-on-focus", () => {
+  const entry = read("index.html");
+  const globalCss = read("src/frontend/styles/global.css");
+
+  assert.match(entry, /viewport-fit=cover/);
+  assert.match(entry, /apple-mobile-web-app-capable/);
+  assert.match(entry, /rel="apple-touch-icon"/);
+  assert.match(entry, /rel="manifest"/);
+  assert.match(entry, /<script src="\/theme-init\.js"><\/script>/);
+  assert.ok(fs.existsSync(path.join(root, "public/icons/apple-touch-icon.png")));
+  assert.match(globalCss, /env\(safe-area-inset-bottom/);
+  assert.match(globalCss, /@media \(pointer: coarse\)\s*\{[^}]*input,[^}]*font-size:\s*16px/s);
+  assert.match(globalCss, /-webkit-text-size-adjust:\s*100%/);
+});
+
+test("hover-only effects are guarded so they do not stick after a tap", () => {
+  const globalCss = read("src/frontend/styles/global.css");
+
+  assert.match(globalCss, /@media \(hover: hover\)\s*\{\s*\.interactive-surface:hover/);
+  assert.doesNotMatch(globalCss, /^\.interactive-surface:hover/m);
+});
+
+test("text fields for hostnames and services disable iOS auto-capitalisation", () => {
+  const drawer = read("src/frontend/components/tunnels/TunnelEditorDrawer.vue");
+  const login = read("src/frontend/views/LoginView.vue");
+
+  assert.match(drawer, /placeholder="sub\.example\.com"[\s\S]*?autocapitalize="off"/);
+  assert.match(login, /autocomplete="username"/);
+  assert.match(login, /autocomplete="current-password"/);
+});
+
+test("api helper keeps the CSRF header when callers pass extra headers", () => {
+  const apiSource = read("src/frontend/composables/useApi.js");
+
+  assert.match(apiSource, /headers: extraHeaders, \.\.\.fetchOptions/);
+  assert.doesNotMatch(apiSource, /credentials: "same-origin",\s*\.\.\.options/);
 });
