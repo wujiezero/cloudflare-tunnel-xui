@@ -10,8 +10,6 @@ COPY . .
 
 RUN npm run build
 
-RUN chmod +x /app/scripts/*.sh 2>/dev/null || true
-
 EXPOSE 8866
 
 # Not through npm: it would sit between Docker's stop signal and the server.

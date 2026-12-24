@@ -20,6 +20,7 @@ const {
   createTunnel,
   deleteTunnel,
   ensureTunnelDnsRecords,
+  findTokenAccounts,
   getTunnel,
   getTunnelPublishStatus,
   getTunnelConfiguration,
@@ -500,6 +501,14 @@ async function bootstrap() {
       return res.status(400).json({ message: "请先提供 Account ID 和 API Token。" });
     }
     return res.json(await testCloudflareCredentials(credentials));
+  });
+
+  app.post("/api/settings/cloudflare/accounts", requireAuth, async (req, res) => {
+    const apiToken = String(req.body?.apiToken || "").trim();
+    if (!apiToken) {
+      return res.status(400).json({ message: "请先填写 API Token。" });
+    }
+    return res.json(await findTokenAccounts(apiToken));
   });
 
   // ------------------------------------------------------------ cloudflared

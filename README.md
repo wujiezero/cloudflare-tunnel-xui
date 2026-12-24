@@ -12,7 +12,7 @@ cp config.example.json config.json
 docker compose up -d --build
 ```
 
-打开 `http://主机地址:8866`，用 `admin` / `ChangeMe123!` 登录，然后在「Cloudflare 配置」里修改密码、填写 Account ID 和 API Token。不需要事先准备 `cloudflared`，面板第一次启动时会自己下载。
+打开 `http://主机地址:8866`，用 `admin` / `ChangeMe123!` 登录，然后在「Cloudflare 配置」里修改密码，点「创建 Token」，把得到的 Token 粘贴回来保存。Account ID 会自动填入。不需要事先准备 `cloudflared`，面板第一次启动时会自己下载。
 
 编排文件让容器使用主机网络，所以路由里的 `http://localhost:8080` 指的就是主机上的 8080 端口。它还挂载了三样东西：`config.json`（账号与加密后的凭据）、`bin/`（`cloudflared` 可执行文件）和 `.cloudflared/`（每条 Tunnel 的运行状态）。三样都要保留，容器重建后才能恢复原来的样子。
 
@@ -76,7 +76,17 @@ npm start
 
 ## API Token 权限
 
-在 [Cloudflare 控制台](https://dash.cloudflare.com/profile/api-tokens) 创建 Token 时给它三项权限：账户的「Cloudflare Tunnel：编辑」，以及要发布的域名的「区域：读取」和「DNS：编辑」。
+「Cloudflare 配置」页的「创建 Token」按钮会打开 Cloudflare 的创建页面，名称和权限已经填好。登录后核对下面三项，确认创建，再把 Token 复制回面板：
+
+| 范围 | 权限 | 用途 |
+| --- | --- | --- |
+| 账户 | Cloudflare Tunnel：编辑 | 创建、修改和运行 Tunnel |
+| 域名 | DNS：编辑 | 发布路由时创建 CNAME 记录 |
+| 域名 | Zone：读取 | 找到域名，以及 Token 所属的账户 |
+
+如果页面上少了哪一项，手动加上即可。默认范围是全部账户和全部域名，也可以在创建前缩小到要用的那几个。按钮只负责打开页面，不会替你创建 Token。
+
+粘贴 Token 后，面板会用它查出所属的账户并填入 Account ID。Token 能访问多个账户时由你选择；和已经填写的 Account ID 不一致时会提示，不会自动改掉。账户下还没有域名时可能查不到，这时请手动填写。
 
 「测试权限」会实际尝试这些操作，然后告诉你能不能管理 Tunnel、能不能发布 DNS，以及缺了什么。如果 Token 能读取自己的信息，还会显示有效期和已授予的权限，读不到也不影响使用。
 
@@ -158,6 +168,7 @@ test/                            测试；support/ 里是各种模拟服务
 | `GET /api/health` | 健康检查 |
 | `POST /api/auth/login`、`logout`、`password`，`GET /api/auth/me` | 登录、退出、修改密码、当前会话 |
 | `GET /api/settings`，`POST /api/settings/cloudflare` | 读取和保存 Cloudflare 凭据 |
+| `POST /api/settings/cloudflare/accounts` | 查出 Token 能访问的账户 |
 | `POST /api/settings/cloudflare/test` | 测试 Token 的实际能力 |
 | `GET /api/cloudflared/status` | 可执行文件、升级进度和所有连接器的状态 |
 | `GET /api/cloudflared/release` | 最新版本，`?refresh=1` 表示立即重新查询 |

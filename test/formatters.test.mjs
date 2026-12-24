@@ -9,8 +9,8 @@ function load(name) {
   return import(`data:text/javascript,${encodeURIComponent(source)}`);
 }
 
-const [format, connectors, mappings, metrics, logs] = await Promise.all(
-  ["formatters", "connectors", "mappings", "metrics", "logs"].map(load)
+const [format, connectors, mappings, metrics, logs, credentials] = await Promise.all(
+  ["formatters", "connectors", "mappings", "metrics", "logs", "credentials"].map(load)
 );
 
 test("numbers and times", () => {
@@ -246,4 +246,30 @@ test("log levels can be filtered", () => {
   assert.deepEqual(visible("WRN"), ["WRN", "ERR", "FTL"]);
   assert.deepEqual(visible("ERR"), ["ERR", "FTL"]);
   assert.equal(visible("DBG").length, 6);
+});
+
+test("the token link asks for exactly what the panel needs", () => {
+  const link = credentials.tokenTemplateUrl("Büro & Labor");
+  const url = new URL(link);
+  assert.equal(url.origin + url.pathname, "https://dash.cloudflare.com/profile/api-tokens");
+  assert.deepEqual(JSON.parse(url.searchParams.get("permissionGroupKeys")), [
+    { key: "argotunnel", type: "edit" },
+    { key: "dns", type: "edit" },
+    { key: "zone", type: "read" }
+  ]);
+  assert.equal(url.searchParams.get("accountId"), "*");
+  assert.equal(url.searchParams.get("zoneId"), "all");
+  assert.equal(url.searchParams.get("name"), "Büro & Labor");
+  assert.doesNotMatch(link, /[\s+"{}[\]]/, "Cloudflare documents percent encoding, not plus signs");
+});
+
+test("an account ID is only filled in when there is nothing to decide", () => {
+  const [a, b] = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+  assert.equal(credentials.matchAccount([], "a"), "unknown");
+  assert.equal(credentials.matchAccount([a], ""), "single");
+  assert.equal(credentials.matchAccount([a], "a"), "match");
+  assert.equal(credentials.matchAccount([a], "b"), "conflict");
+  assert.equal(credentials.matchAccount([a, b], ""), "choose");
+  assert.equal(credentials.matchAccount([a, b], "b"), "match");
+  assert.equal(credentials.matchAccount([a, b], "c"), "conflict");
 });

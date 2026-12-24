@@ -11,7 +11,8 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 
 function createState() {
-  const zone = { id: "z1".padEnd(32, "0"), name: "example.com", status: "active" };
+  const accounts = [{ id: "acc123", name: "Example Account" }];
+  const zones = [{ id: "z1".padEnd(32, "0"), name: "example.com", status: "active", account: accounts[0] }];
   const tunnels = [
     {
       id: "11111111-1111-4111-8111-111111111111",
@@ -55,11 +56,11 @@ function createState() {
     }
   ];
   const dnsRecords = [
-    { id: "r1", type: "CNAME", name: "nas.example.com", content: `${tunnels[0].id}.cfargotunnel.com`, proxied: true, zoneId: zone.id }
+    { id: "r1", type: "CNAME", name: "nas.example.com", content: `${tunnels[0].id}.cfargotunnel.com`, proxied: true, zoneId: zones[0].id }
   ];
-  // Tests may set `intercept({ method, path, body })` to return the status of a
+  // Tests may set `intercept({ method, path, body, token })` to return the status of a
   // failure to answer with instead of handling the request.
-  return { zone, tunnels, dnsRecords, intercept: null };
+  return { accounts, zones, tunnels, dnsRecords, intercept: null };
 }
 
 function toApiTunnel(t) {
@@ -84,7 +85,8 @@ function createMockCloudflare() {
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       const json = body ? JSON.parse(body) : null;
-      const call = { method: req.method, path: url.pathname, search: url.search, body: json };
+      const token = req.headers.authorization?.replace("Bearer ", "");
+      const call = { method: req.method, path: url.pathname, search: url.search, body: json, token };
       calls.push(call);
       const send = (status, result, extra = {}) => {
         res.writeHead(status, { "Content-Type": "application/json" });
@@ -122,6 +124,7 @@ function createMockCloudflare() {
         ] }] });
       }
 
+      if (url.pathname === "/accounts") return send(200, state.accounts);
       if (parts[0] === "accounts" && parts[2] === "cfd_tunnel") {
         const id = parts[3];
         const tunnel = state.tunnels.find((t) => t.id === id);
@@ -162,7 +165,9 @@ function createMockCloudflare() {
       }
 
       if (parts[0] === "zones" && !parts[1]) {
-        return send(200, [state.zone], { result_info: { page: 1, total_pages: 1 } });
+        const accountId = url.searchParams.get("account.id");
+        const zones = state.zones.filter((zone) => !accountId || zone.account.id === accountId);
+        return send(200, zones, { result_info: { page: 1, total_pages: 1 } });
       }
       if (parts[0] === "zones" && parts[2] === "dns_records") {
         if (req.method === "GET" && !parts[3]) {

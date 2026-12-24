@@ -390,13 +390,15 @@ async function updateTunnelConfiguration(accountId, token, tunnelId, { mappings 
   return normalizeTunnelConfiguration(data.result);
 }
 
+/** The domains the token can see in one account, or in all of them without an account ID. */
 async function listZones(accountId, token) {
+  const filter = accountId ? `account.id=${encodeURIComponent(accountId)}&` : "";
   const zones = [];
   let page = 1;
 
   while (page <= 20) {
     const data = await requestCloudflare(
-      `/zones?account.id=${encodeURIComponent(accountId)}&per_page=100&page=${page}`,
+      `/zones?${filter}per_page=100&page=${page}`,
       { token }
     );
     const pageItems = Array.isArray(data.result) ? data.result : [];
@@ -404,7 +406,8 @@ async function listZones(accountId, token) {
       ...pageItems.map((zone) => ({
         id: zone.id,
         name: normalizeHostname(zone.name),
-        status: zone.status || ""
+        status: zone.status || "",
+        account: zone.account
       }))
     );
 
@@ -790,6 +793,37 @@ async function checkDnsPublishing(accountId, token) {
     : { ready, issue: "没能确认 DNS 的编辑权限，请稍后再测一次。" };
 }
 
+/**
+ * Which accounts a token belongs to, so that nobody has to look up an account ID.
+ * Domains come first: reading them is a permission the panel needs anyway, while
+ * the account list may take one more.
+ */
+async function findTokenAccounts(token) {
+  const lookups = [
+    async () => (await listZones("", token)).map((zone) => zone.account),
+    async () => (await requestCloudflare("/accounts?per_page=50", { token })).result
+  ];
+  const refusals = [];
+  for (const lookup of lookups) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const found = (await lookup()) || [];
+      const accounts = new Map(found.filter((item) => item?.id).map(({ id, name }) => [id, { id, name: name || id }]));
+      if (accounts.size) {
+        return { accounts: [...accounts.values()], issue: null };
+      }
+    } catch (error) {
+      refusals.push(asRefusal(error, "Cloudflare 没有接受这个 Token，请检查它是否复制完整、是否过期、有没有 Zone 的读取权限").issue);
+    }
+  }
+  return {
+    accounts: [],
+    issue: refusals.length === lookups.length
+      ? refusals[0]
+      : "这个 Token 看不到任何域名，所以查不到它属于哪个账户。请检查它的 Zone 读取权限和域名范围，或者手动填写 Account ID。"
+  };
+}
+
 function describeReadiness(tunnels, dns) {
   if (tunnels && dns) {
     return "Tunnel 管理和 DNS 发布都可用。";
@@ -820,6 +854,7 @@ module.exports = {
   createTunnel,
   deleteTunnel,
   ensureTunnelDnsRecords,
+  findTokenAccounts,
   getTunnel,
   getTunnelPublishStatus,
   getTunnelConfiguration,

@@ -29,7 +29,7 @@
     <div v-if="tunnelsState.configured === false" class="empty-state surface-card">
       <span class="empty-icon warn"><el-icon><Key /></el-icon></span>
       <div class="empty-title">尚未配置 Cloudflare 凭据</div>
-      <div class="empty-desc">填写 Account ID 与 API Token 后，即可在这里管理账户下的所有 Tunnel。</div>
+      <div class="empty-desc">填写 API Token 后，即可在这里管理账户下的所有 Tunnel。</div>
       <el-button type="primary" @click="router.push('/settings')">去配置</el-button>
     </div>
 

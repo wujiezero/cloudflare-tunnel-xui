@@ -297,6 +297,56 @@ describe("Cloudflare errors and configuration", () => {
     assert.match(outage.data.message, /不可用/);
   });
 
+  test("a pasted token is enough to find its account", async () => {
+    const { state, calls } = panel.mock;
+    const saved = structuredClone({ zones: state.zones, accounts: state.accounts });
+    const apiToken = "pasted-token-that-is-not-saved-yet";
+    const find = async () => (await client.request("POST", "/api/settings/cloudflare/accounts", { apiToken })).data;
+    const [mine] = saved.accounts;
+    const other = { id: "acc456", name: "Second Account" };
+
+    // Several domains, one account. Being allowed to list domains is enough.
+    state.zones.push({ ...state.zones[0], id: "z2", name: "example.org" });
+    state.intercept = ({ path: apiPath }) => apiPath === "/accounts" && 403;
+    assert.deepEqual(await find(), { accounts: [mine], issue: null });
+    const lookup = calls.findLast((call) => call.path === "/zones");
+    assert.equal(lookup.token, apiToken);
+    assert.ok(!lookup.search.includes("account.id"));
+
+    state.zones.push({ ...state.zones[0], id: "z3", name: "example.net", account: other });
+    assert.deepEqual((await find()).accounts, [mine, other]);
+
+    // No domain yet: the account list helps, if the token may read it.
+    state.zones = [];
+    const nothing = await find();
+    assert.deepEqual(nothing.accounts, []);
+    assert.match(nothing.issue, /看不到任何域名/);
+    state.intercept = null;
+    assert.deepEqual(await find(), { accounts: [mine], issue: null });
+    state.accounts = [];
+    assert.match((await find()).issue, /手动填写/);
+
+    state.intercept = () => 401;
+    const refused = await client.request("POST", "/api/settings/cloudflare/accounts", { apiToken });
+    assert.equal(refused.status, 200, "401 would sign the user out of the panel");
+    assert.deepEqual(refused.data.accounts, []);
+    assert.match(refused.data.issue, /没有接受这个 Token/);
+
+    // An outage says nothing about the token.
+    state.intercept = () => 503;
+    const outage = await client.request("POST", "/api/settings/cloudflare/accounts", { apiToken });
+    assert.equal(outage.status, 503);
+    assert.match(outage.data.message, /不可用/);
+
+    state.intercept = null;
+    Object.assign(state, saved);
+    assert.equal((await client.request("POST", "/api/settings/cloudflare/accounts", {})).status, 400);
+    const stranger = new panel.Client();
+    await stranger.request("GET", "/api/auth/me");
+    assert.equal((await stranger.request("POST", "/api/settings/cloudflare/accounts", { apiToken })).status, 401);
+    assert.ok(!panel.output.includes(apiToken), "tokens stay out of the log");
+  });
+
   test("health checks leave no session behind", async () => {
     const res = await new panel.Client().request("GET", "/api/health");
     assert.equal(res.data.status, "ok");

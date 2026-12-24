@@ -21,19 +21,7 @@
         <p class="panel-desc">凭据以 AES-256-GCM 加密后写入 config.json，不保存明文。</p>
 
         <form class="settings-form" autocomplete="off" @submit.prevent="handleSave">
-          <label class="field">
-            <span class="field-label">Account ID</span>
-            <el-input
-              v-model="sState.settingsForm.accountId"
-              placeholder="Cloudflare 控制台右侧栏的 Account ID"
-              class="mono-input"
-              autocapitalize="off"
-              autocorrect="off"
-              autocomplete="off"
-              spellcheck="false"
-              enterkeyhint="next"
-            />
-          </label>
+          <TokenGuide :replacing="sState.tokenConfigured" />
           <label class="field">
             <span class="field-label">API Token</span>
             <el-input
@@ -46,16 +34,35 @@
               autocorrect="off"
               autocomplete="new-password"
               spellcheck="false"
+              enterkeyhint="next"
+            />
+          </label>
+          <div class="field">
+            <label for="account-id" class="field-label">Account ID</label>
+            <el-input
+              id="account-id"
+              v-model="sState.settingsForm.accountId"
+              placeholder="粘贴 Token 后自动填入"
+              class="mono-input"
+              autocapitalize="off"
+              autocorrect="off"
+              autocomplete="off"
+              spellcheck="false"
               enterkeyhint="done"
             />
-            <span class="field-hint">
-              需要 Cloudflare Tunnel 编辑权限，以及要发布的域名的 Zone 读取和 DNS 编辑权限。
-              <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">创建 Token</a>
-            </span>
-          </label>
+            <AccountResult
+              v-model="sState.settingsForm.accountId"
+              :accounts="accounts"
+              :match="accountMatch"
+              :issue="accountIssue"
+              :failed="lookupFailed"
+              :searching="searching"
+              @retry="searchAccounts"
+            />
+          </div>
           <div class="form-actions">
             <el-button :loading="testing" :disabled="!canTest" @click="handleTest">测试权限</el-button>
-            <el-button type="primary" native-type="submit" :loading="saving" :disabled="!credentialsDirty">保存配置</el-button>
+            <el-button type="primary" native-type="submit" :loading="saving" :disabled="!canSave">保存配置</el-button>
           </div>
         </form>
 
@@ -160,14 +167,21 @@ import { ArrowDown, CircleCheck, CircleClose, Key, Lock, QuestionFilled, Warning
 import { useSettings } from "../composables/useSettings.js";
 import { useAuth } from "../composables/useAuth.js";
 import { useTunnels } from "../composables/useTunnels.js";
+import { useAccountLookup } from "../composables/useAccountLookup.js";
 import { useApi } from "../composables/useApi.js";
+import { confirmAction } from "../composables/useConfirm.js";
 import { formatDateTime } from "../utils/formatters.js";
 import CloudflaredCard from "../components/cloudflared/CloudflaredCard.vue";
+import AccountResult from "../components/settings/AccountResult.vue";
+import TokenGuide from "../components/settings/TokenGuide.vue";
 
 const { state: sState, loadSettings, saveSettings, testSettings, changePassword } = useSettings();
 const { state: authState } = useAuth();
 const { loadTunnels } = useTunnels();
 const { notify } = useApi();
+const {
+  accounts, match: accountMatch, issue: accountIssue, failed: lookupFailed, searching, search: searchAccounts
+} = useAccountLookup();
 
 const saving = ref(false);
 const testing = ref(false);
@@ -178,6 +192,9 @@ const showGranted = ref(false);
 const credentialsDirty = computed(() =>
   sState.settingsForm.accountId.trim() !== sState.savedAccountId ||
   Boolean(sState.settingsForm.apiToken.trim())
+);
+const canSave = computed(() =>
+  credentialsDirty.value && Boolean(sState.settingsForm.accountId.trim()) && !searching.value
 );
 const canTest = computed(() =>
   Boolean(sState.settingsForm.accountId.trim()) &&
@@ -215,7 +232,13 @@ function capabilityLabel(key) {
 }
 
 async function handleSave() {
-  if (!credentialsDirty.value || saving.value) return;
+  if (!canSave.value || saving.value) return;
+  if (accountMatch.value === "conflict" && !(await confirmAction({
+    title: "账户和 Token 对不上",
+    message: `这个 Token 能看到的账户是「${accounts.value.map(({ name }) => name).join("」「")}」，不包括填写的 Account ID。仍然这样保存的话，面板很可能读不到 Tunnel。`,
+    confirmText: "仍然保存",
+    cancelText: "返回修改"
+  }))) return;
   saving.value = true;
   try {
     await saveSettings();
@@ -272,7 +295,7 @@ onMounted(() => {
 .field { display: grid; gap: 6px; }
 .field-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .field-hint { font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
-.mono-input :deep(input) { font-family: var(--font-mono); }
+.mono-input { font-family: var(--font-mono); }
 
 .password-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
 

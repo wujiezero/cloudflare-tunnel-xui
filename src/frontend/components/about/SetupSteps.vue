@@ -41,7 +41,7 @@ const steps = computed(() => {
   return [
     {
       title: "配置凭据",
-      description: "填写 Account ID 与 API Token。",
+      description: "点「创建 Token」，在 Cloudflare 确认后粘贴回来，Account ID 会自动填入。",
       done: Boolean(sState.savedAccountId && sState.tokenConfigured) || configured === true,
       action: "去配置",
       to: "/settings"

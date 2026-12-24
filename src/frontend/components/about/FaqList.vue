@@ -46,7 +46,7 @@ const QUESTIONS = [
     question: "提示 Token 权限不足怎么办？",
     answer:
       "API Token 需要 Cloudflare Tunnel 编辑权限，以及要发布的域名的 Zone 读取和 DNS 编辑权限。" +
-      "在「Cloudflare 配置」里换上新的 Token，再点「测试权限」确认。"
+      "在「Cloudflare 配置」里点「创建 Token」换一个新的，粘贴后点「测试权限」确认。"
   },
   {
     question: "可以同时运行多少条 Tunnel？",

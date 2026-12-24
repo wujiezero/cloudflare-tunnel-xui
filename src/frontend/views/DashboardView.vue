@@ -24,7 +24,7 @@
       <span class="setup-icon"><el-icon><Key /></el-icon></span>
       <span class="setup-copy">
         <strong>完成 Cloudflare 凭据配置</strong>
-        <span>填写 Account ID 与 API Token 后即可管理 Tunnel。</span>
+        <span>填写 API Token 后即可管理 Tunnel。</span>
       </span>
       <el-icon class="setup-arrow"><ArrowRight /></el-icon>
     </router-link>
