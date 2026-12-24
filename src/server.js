@@ -30,12 +30,16 @@ const {
   updateTunnelConfiguration
 } = require("./cloudflare-service");
 const { CloudflaredManager } = require("./cloudflared-manager");
+const { checkOrigin } = require("./origin-check");
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
 const LOGIN_BLOCK_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_ATTEMPTS = new Map();
+const SESSION_MS = 8 * 60 * 60 * 1000;
+const ANONYMOUS_SESSION_MS = 60 * 60 * 1000;
+const SHUTDOWN_LIMIT_MS = 12 * 1000;
 
 function createCsrfToken() {
   return crypto.randomBytes(24).toString("hex");
@@ -164,7 +168,6 @@ async function mapWithConcurrency(items, limit, iteratee) {
     while (cursor < items.length) {
       const index = cursor;
       cursor += 1;
-      // eslint-disable-next-line no-await-in-loop
       results[index] = await iteratee(items[index], index);
     }
   }
@@ -172,144 +175,51 @@ async function mapWithConcurrency(items, limit, iteratee) {
   return results;
 }
 
-function createHttpError(status, message) {
-  const error = new Error(message);
-  error.status = status;
-  return error;
+function createHttpError(status, message, extras = {}) {
+  return Object.assign(new Error(message), { status, ...extras });
 }
+
+// Switches in the route editor; off is cloudflared's default, so it is not stored.
+const EDITOR_SWITCHES = ["noTLSVerify", "disableChunkedEncoding", "http2Origin"];
 
 function normalizeMappingInput(mapping) {
-  const hostname = String(mapping?.hostname || "").trim();
-  const service = String(mapping?.service || "").trim();
-  const pathValue = String(mapping?.path || "").trim();
-  const noTLSVerify = Boolean(mapping?.originRequest?.noTLSVerify);
-  const disableChunkedEncoding = Boolean(mapping?.originRequest?.disableChunkedEncoding);
-  const http2Origin = Boolean(mapping?.originRequest?.http2Origin);
-  const normalized = {
-    hostname,
-    service,
-    path: pathValue
-  };
-
-  if (noTLSVerify || disableChunkedEncoding || http2Origin) {
-    normalized.originRequest = {
-      noTLSVerify,
-      disableChunkedEncoding,
-      http2Origin
-    };
+  const { originRequest: input } = mapping || {};
+  // Settings the editor does not know (timeouts, Access, host header...) pass through untouched.
+  const originRequest = input && typeof input === "object" && !Array.isArray(input) ? { ...input } : {};
+  for (const name of EDITOR_SWITCHES) {
+    if (originRequest[name]) {
+      originRequest[name] = true;
+    } else {
+      delete originRequest[name];
+    }
   }
-
-  return normalized;
+  return {
+    hostname: String(mapping?.hostname || "").trim(),
+    service: String(mapping?.service || "").trim(),
+    path: String(mapping?.path || "").trim(),
+    originRequest
+  };
 }
 
-async function testOriginService(service, options = {}) {
-  const url = String(service || "").trim();
-  if (!/^https?:\/\//i.test(url)) {
-    return {
-      ok: false,
-      service: url,
-      message: "当前仅支持直接测试 http/https 类型的源站地址。"
-    };
-  }
-
-  const requestUrl = new URL(url);
-  const transport = requestUrl.protocol === "https:" ? https : http;
-  const noTLSVerify = Boolean(options.noTLSVerify);
-
-  return new Promise((resolve) => {
-    const request = transport.request(requestUrl, {
-      method: "GET",
-      rejectUnauthorized: requestUrl.protocol === "https:" ? !noTLSVerify : undefined
-    }, (response) => {
-      response.resume();
-      clearTimeout(timeout);
-      resolve({
-        ok: response.statusCode < 500,
-        service: url,
-        status: response.statusCode,
-        statusText: response.statusMessage
-      });
-    });
-
-    const timeout = setTimeout(() => {
-      request.destroy(new Error("连接超时"));
-    }, 3000);
-
-    request.on("error", (error) => {
-      clearTimeout(timeout);
-      resolve({
-        ok: false,
-        service: url,
-        message: error.message
-      });
-    });
-
-    request.end();
-  });
+function normalizeMappings(mappings) {
+  return mappings.map(normalizeMappingInput).filter((mapping) => mapping.hostname && mapping.service);
 }
 
 async function bootstrap() {
   const config = await ensureConfig();
   const host = process.env.HOST || config.server.host;
   const port = Number(process.env.PORT || config.server.port);
-  const publicRoot = path.resolve(process.cwd(), "public");
   const distRoot = path.resolve(process.cwd(), "dist");
-  const useDist = fs.existsSync(path.join(distRoot, "index.html"));
-  if (useDist) {
-    console.log(`Serving frontend from dist/ (production build)`);
-  }
+  const entryPage = path.join(distRoot, "index.html");
   const app = express();
-  const cloudflaredManager = new CloudflaredManager({
-    readConfig
-  });
+  const manager = new CloudflaredManager(
+    { readConfig },
+    { loadStartOptions: async (tunnelId) => (await loadTunnel(tunnelId)).startOptions }
+  );
 
   if (process.env.TRUST_PROXY) {
     const parsed = Number(process.env.TRUST_PROXY);
     app.set("trust proxy", Number.isFinite(parsed) ? parsed : process.env.TRUST_PROXY);
-  }
-
-  await cloudflaredManager.ensureBinaryReady();
-
-  // Auto restart managed tunnels (only if autoStart is enabled in config)
-  if (config.cloudflared?.autoStart !== false) {
-    try {
-      const tunnelIds = await cloudflaredManager.listTunnelIds();
-      if (tunnelIds.length > 0) {
-        console.log(`Found ${tunnelIds.length} managed tunnels, checking for auto-restart...`);
-        const credentials = await getCloudflareCredentials();
-        for (const tunnelId of tunnelIds) {
-          const status = await cloudflaredManager.getManagedTunnelStatus(tunnelId);
-          if (!status.running) {
-            console.log(`Auto-restarting tunnel ${tunnelId}...`);
-            try {
-              const runToken = await getTunnelToken(credentials.accountId, credentials.apiToken, tunnelId);
-              const tunnel = await getTunnel(credentials.accountId, credentials.apiToken, tunnelId);
-              if (Number(tunnel.connections || 0) > 0) {
-                console.log(
-                  `Skip auto-restart for tunnel ${tunnelId}: already has ${tunnel.connections} active connection(s) on Cloudflare side.`
-                );
-                continue;
-              }
-              const configuration = await getTunnelConfiguration(credentials.accountId, credentials.apiToken, tunnelId);
-              await cloudflaredManager.start({
-                tunnelId,
-                tunnelName: tunnel.name,
-                runToken,
-                mappings: configuration.mappings,
-                catchAllService: configuration.catchAll.service
-              });
-              console.log(`Tunnel ${tunnelId} restarted successfully.`);
-            } catch (error) {
-              console.error(`Failed to auto-restart tunnel ${tunnelId}:`, error.message);
-            }
-          }
-        }
-      }
-    } catch (error) {
-      console.error('Error during auto-restart check:', error.message);
-    }
-  } else {
-    console.log('Auto-start disabled (cloudflared.autoStart = false), skipping tunnel auto-restart.');
   }
 
   app.disable("x-powered-by");
@@ -321,43 +231,45 @@ async function bootstrap() {
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     );
     next();
   });
 
-  if (!useDist) { [
-    [
-      "/vendor/vue.global.prod.js",
-      path.resolve(process.cwd(), "node_modules/vue/dist/vue.global.prod.js"),
-      "application/javascript; charset=utf-8"
-    ],
-    [
-      "/vendor/element-plus.css",
-      path.resolve(process.cwd(), "node_modules/element-plus/dist/index.css"),
-      "text/css; charset=utf-8"
-    ],
-    [
-      "/vendor/element-plus.full.js",
-      path.resolve(process.cwd(), "node_modules/element-plus/dist/index.full.js"),
-      "application/javascript; charset=utf-8"
-    ],
-    [
-      "/vendor/element-plus-icons.js",
-      path.resolve(process.cwd(), "node_modules/@element-plus/icons-vue/dist/index.iife.min.js"),
-      "application/javascript; charset=utf-8"
-    ]
-  ].forEach(([routePath, filePath, type]) => {
-    app.get(routePath, (_req, res) => {
-      res.type(type).sendFile(filePath);
+  // File names carry a content hash. A missing one must be a 404: the page served
+  // for unknown paths below is not a script.
+  app.use(
+    "/assets",
+    express.static(path.join(distRoot, "assets"), { immutable: true, maxAge: "1y" }),
+    (_req, res) => res.status(404).end()
+  );
+  app.use(express.static(distRoot));
+
+  // Answers without a session or a child process, so it can be polled freely.
+  app.get("/api/health", (_req, res) => {
+    const { managed, running } = manager.countConnectors();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      status: "ok",
+      uptime: process.uptime(),
+      cloudflared: {
+        binaryReady: manager.binary.state === "ready",
+        version: manager.binary.versionText,
+        managedProcesses: managed,
+        runningProcesses: running
+      }
     });
   });
-  }
 
-  app.use(express.static(useDist ? distRoot : publicRoot));
+  // MemoryStore drops expired sessions only when it reads them, and every caller
+  // without a cookie gets one (for the CSRF token). all() reads each of them.
+  const sessionStore = new session.MemoryStore();
+  setInterval(() => sessionStore.all(() => null), 15 * 60 * 1000).unref();
+
   app.use(express.json({ limit: "1mb" }));
   app.use(
     session({
+      store: sessionStore,
       name: "cf_tunnel_xui.sid",
       secret: config.auth.sessionSecret,
       resave: false,
@@ -368,7 +280,7 @@ async function bootstrap() {
         httpOnly: true,
         sameSite: "strict",
         secure: "auto",
-        maxAge: 1000 * 60 * 60 * 8
+        maxAge: SESSION_MS
       }
     })
   );
@@ -376,6 +288,7 @@ async function bootstrap() {
   app.use("/api", (req, res, next) => {
     if (!req.session.csrfToken) {
       req.session.csrfToken = createCsrfToken();
+      req.session.cookie.maxAge = ANONYMOUS_SESSION_MS; // signing in starts a new session
     }
 
     res.setHeader("Cache-Control", "no-store");
@@ -391,7 +304,7 @@ async function bootstrap() {
 
     const csrfToken = String(req.get("x-csrf-token") || "").trim();
     if (!csrfToken || csrfToken !== req.session.csrfToken) {
-      return res.status(403).json({ message: "CSRF 校验失败，请刷新页面后重试。" });
+      return res.status(403).json({ code: "csrf", message: "CSRF 校验失败，请刷新页面后重试。" });
     }
 
     return next();
@@ -423,6 +336,65 @@ async function bootstrap() {
       throw createHttpError(400, "请先在「Cloudflare 配置」中填写 Account ID 和 API Token。");
     }
     return credentials;
+  }
+
+  /** What Cloudflare knows about a tunnel, and what the manager needs to start it. */
+  async function loadTunnel(tunnelId) {
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const [tunnel, runToken, configuration] = await Promise.all([
+      getTunnel(accountId, apiToken, tunnelId),
+      getTunnelToken(accountId, apiToken, tunnelId),
+      getTunnelConfiguration(accountId, apiToken, tunnelId)
+    ]);
+    return {
+      tunnel,
+      startOptions: {
+        tunnelId: tunnel.id,
+        tunnelName: tunnel.name,
+        runToken,
+        mappings: configuration.mappings,
+        catchAllService: configuration.catchAll.service
+      }
+    };
+  }
+
+  async function startTunnel(tunnelId, { force = false } = {}) {
+    const status = await manager.getManagedTunnelStatus(tunnelId);
+    if (status.running) {
+      return { ...status, alreadyRunning: true };
+    }
+
+    const { tunnel, startOptions } = await loadTunnel(tunnelId);
+    // Cloudflare keeps listing our own connections for a while after a process is gone.
+    const elsewhere = tunnel.connectors.filter((connector) => !manager.isOwnConnector(connector.id));
+    if (elsewhere.length && !force) {
+      const origins = [...new Set(elsewhere.map((connector) => connector.originIp).filter(Boolean))];
+      throw createHttpError(
+        409,
+        `这条 Tunnel 已经有 ${elsewhere.length} 个连接器在别处运行${origins.length ? `（来自 ${origins.join("、")}）` : ""}。` +
+          "在本机启动会再增加一个副本，不会断开它们，之后 Cloudflare 会把请求分给所有副本。" +
+          "如果本机访问不到同样的源站，部分请求会失败。",
+        { code: "running-elsewhere" }
+      );
+    }
+
+    try {
+      return await manager.start(startOptions);
+    } catch (error) {
+      console.error(`Failed to start tunnel ${tunnel.name} (${tunnelId}): ${error.message}`);
+      throw error;
+    }
+  }
+
+  async function removeTunnel(tunnelId) {
+    const { state } = await manager.getManagedTunnelStatus(tunnelId);
+    if (!["stopped", "failed"].includes(state)) {
+      throw createHttpError(409, "这条 Tunnel 正在本机运行，请先停止再删除。", { code: "running" });
+    }
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const result = await deleteTunnel(accountId, apiToken, tunnelId);
+    await manager.stop(tunnelId); // clears leftovers such as the log of a failed start
+    return result;
   }
 
   app.post("/api/auth/login", async (req, res) => {
@@ -487,7 +459,11 @@ async function bootstrap() {
       return res.status(400).json({ message: "新密码至少需要 8 位。" });
     }
 
-    await updateAuthPassword(String(newPassword).trim());
+    await updateAuthPassword(String(newPassword)); // as typed: signing in does not trim it either
+    // Whoever knew the old password must not stay signed in elsewhere.
+    await new Promise((resolve) => {
+      sessionStore.clear(resolve);
+    });
     await regenerateSession(req);
     req.session.csrfToken = createCsrfToken();
     res.setHeader("X-CSRF-Token", req.session.csrfToken);
@@ -509,434 +485,171 @@ async function bootstrap() {
   });
 
   app.get("/api/settings", requireAuth, async (_req, res) => {
-    const publicConfig = await getPublicConfig();
-    const runtimeStatus = await cloudflaredManager.getStatus({
-      includeLogs: false
-    });
-
-    return res.json({
-      config: publicConfig,
-      cloudflared: runtimeStatus
-    });
+    return res.json({ config: await getPublicConfig() });
   });
 
   app.post("/api/settings/cloudflare", requireAuth, async (req, res) => {
     const { accountId = "", apiToken = "" } = req.body || {};
-
     await updateCloudflareCredentials({ accountId, apiToken });
-    await cloudflaredManager.probeVersion();
-
-    return res.json({
-      success: true,
-      config: await getPublicConfig(),
-      cloudflared: await cloudflaredManager.getStatus({
-        includeLogs: false
-      })
-    });
+    return res.json({ success: true, config: await getPublicConfig() });
   });
 
   app.post("/api/settings/cloudflare/test", requireAuth, async (req, res) => {
-    try {
-      const credentials = await resolveCredentials(req);
-      if (!credentials.accountId || !credentials.apiToken) {
-        return res.status(400).json({ message: "请先提供 Account ID 和 API Token。" });
-      }
-
-      const result = await testCloudflareCredentials(credentials);
-      return res.json(result);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
+    const credentials = await resolveCredentials(req);
+    if (!hasCloudflareCredentials(credentials)) {
+      return res.status(400).json({ message: "请先提供 Account ID 和 API Token。" });
     }
+    return res.json(await testCloudflareCredentials(credentials));
   });
 
+  // ------------------------------------------------------------ cloudflared
+
+  app.get("/api/cloudflared/status", requireAuth, async (_req, res) => {
+    return res.json(await manager.getStatus());
+  });
+
+  app.get("/api/cloudflared/release", requireAuth, async (req, res) => {
+    await manager.binary.refresh();
+    await manager.binary.checkLatest({ force: req.query.refresh === "1" }).catch((error) => {
+      throw createHttpError(502, error.message, { code: "release-lookup" });
+    });
+    return res.json(manager.binary.describe());
+  });
+
+  app.post("/api/cloudflared/upgrade", requireAuth, (_req, res) => {
+    return res.status(202).json(manager.startUpgrade());
+  });
+
+  // ---------------------------------------------------------------- tunnels
+
   app.get("/api/tunnels", requireAuth, async (_req, res) => {
-    try {
-      const credentials = await getCloudflareCredentials();
-      if (!hasCloudflareCredentials(credentials)) {
-        return res.json({
-          items: [],
-          configured: false,
-          message: "请先在设置里填写 Cloudflare Account ID 和 API Token。"
-        });
-      }
-
-      const tunnels = await listTunnels(credentials.accountId, credentials.apiToken);
-      const tunnelDetails = await mapWithConcurrency(tunnels, 6, (tunnel) =>
-        getTunnelConfiguration(
-          credentials.accountId,
-          credentials.apiToken,
-          tunnel.id
-        ).catch(() => ({ mappings: [], catchAll: { service: "http_status:404" } }))
-          .then((configuration) => [tunnel.id, { configuration }])
-      );
-      const detailMap = Object.fromEntries(tunnelDetails);
-
+    const credentials = await getCloudflareCredentials();
+    if (!hasCloudflareCredentials(credentials)) {
       return res.json({
-        configured: true,
-        items: tunnels.map((tunnel) => ({
-          ...tunnel,
-          configuration: detailMap[tunnel.id]?.configuration || {
-            mappings: [],
-            catchAll: { service: "http_status:404" }
-          }
-        }))
-      });
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
+        items: [],
+        configured: false,
+        message: "请先在设置里填写 Cloudflare Account ID 和 API Token。"
       });
     }
+
+    const { accountId, apiToken } = credentials;
+    const tunnels = await listTunnels(accountId, apiToken);
+    const items = await mapWithConcurrency(tunnels, 6, async (tunnel) => ({
+      ...tunnel,
+      connectors: tunnel.connectors.map((connector) => ({ ...connector, own: manager.isOwnConnector(connector.id) })),
+      configuration: await getTunnelConfiguration(accountId, apiToken, tunnel.id).catch((error) => ({
+        // Unknown is not the same as empty: saving over it would delete the routes.
+        mappings: [],
+        error: error.message
+      }))
+    }));
+    return res.json({ configured: true, items });
   });
 
   app.post("/api/tunnels", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const tunnelSecret = req.body?.tunnelSecret
-        ? Buffer.from(req.body.tunnelSecret, "utf8").toString("base64")
-        : crypto.randomBytes(32).toString("base64");
-      const payload = {
-        name: String(req.body?.name || "").trim(),
-        tunnel_secret: tunnelSecret
-      };
-      const tunnel = await createTunnel(
-        credentials.accountId,
-        credentials.apiToken,
-        payload
-      );
-      return res.status(201).json(tunnel);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
+    const name = String(req.body?.name || "").trim();
+    const secret = String(req.body?.tunnelSecret || "");
+    if (!name) {
+      return res.status(400).json({ message: "请填写 Tunnel 名称。" });
     }
-  });
-
-  app.put("/api/tunnels/:id", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const tunnel = await updateTunnel(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id,
-        {
-          name: String(req.body?.name || "").trim()
-        }
-      );
-      return res.json(tunnel);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
+    if (secret && Buffer.byteLength(secret) < 32) {
+      return res.status(400).json({ message: "自定义密钥至少需要 32 个字符，留空则自动生成。" });
     }
-  });
-
-  app.delete("/api/tunnels/:id", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const result = await deleteTunnel(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      return res.json({ success: true, result });
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const tunnel = await createTunnel(accountId, apiToken, {
+      name,
+      tunnel_secret: (secret ? Buffer.from(secret) : crypto.randomBytes(32)).toString("base64")
+    });
+    return res.status(201).json(tunnel);
   });
 
   // Must be registered before /api/tunnels/:id, otherwise "export" is treated as a tunnel id.
   app.get("/api/tunnels/export", requireAuth, async (_req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const tunnels = await listTunnels(credentials.accountId, credentials.apiToken);
-      const exportData = await mapWithConcurrency(tunnels, 6, async (tunnel) => {
-          const configuration = await getTunnelConfiguration(
-            credentials.accountId, credentials.apiToken, tunnel.id
-          ).catch(() => ({ mappings: [], catchAll: { service: "http_status:404" } }));
-          return {
-            id: tunnel.id,
-            name: tunnel.name,
-            createdAt: tunnel.createdAt,
-            configuration: {
-              mappings: configuration.mappings || [],
-              catchAll: configuration.catchAll || { service: "http_status:404" }
-            }
-          };
-      });
-      const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Content-Disposition", `attachment; filename="cloudflare-tunnels-${timestamp}.json"`);
-      return res.json({
-        exportedAt: new Date().toISOString(),
-        version: "1.0",
-        tunnels: exportData
-      });
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const tunnels = await listTunnels(accountId, apiToken);
+    // A route list that cannot be read fails the export: a backup that silently
+    // lacks it would delete those routes when it is imported.
+    const exportData = await mapWithConcurrency(tunnels, 6, async (tunnel) => {
+      const { mappings, catchAll } = await getTunnelConfiguration(accountId, apiToken, tunnel.id);
+      return { id: tunnel.id, name: tunnel.name, createdAt: tunnel.createdAt, configuration: { mappings, catchAll } };
+    });
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    res.setHeader("Content-Disposition", `attachment; filename="cloudflare-tunnels-${timestamp}.json"`);
+    return res.json({
+      exportedAt: new Date().toISOString(),
+      version: "1.0",
+      tunnels: exportData
+    });
   });
 
-  app.get("/api/tunnels/:id", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const tunnel = await getTunnel(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      const configuration = await getTunnelConfiguration(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      ).catch(() => ({
-        mappings: [],
-        catchAll: { service: "http_status:404" }
-      }));
-      return res.json({ ...tunnel, configuration });
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
+  app.post("/api/tunnels/import", requireAuth, async (req, res) => {
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const tunnels = Array.isArray(req.body?.tunnels) ? req.body.tunnels : [];
+    if (!tunnels.length) {
+      return res.status(400).json({ message: "导入数据中没有找到 Tunnel 配置。" });
     }
-  });
 
-  app.put("/api/tunnels/:id/configuration", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const mappings = Array.isArray(req.body?.mappings) ? req.body.mappings : [];
-      const cleanedMappings = mappings
-        .map(normalizeMappingInput)
-        .filter((mapping) => mapping.hostname && mapping.service);
+    const existingTunnels = await listTunnels(accountId, apiToken);
+    const existingById = new Map(existingTunnels.map((tunnel) => [tunnel.id, tunnel]));
+    const existingByName = new Map(existingTunnels.map((tunnel) => [String(tunnel.name || "").trim(), tunnel]));
+    const results = { created: 0, updated: 0, skippedRoutes: 0, errors: [] };
 
-      const configuration = await updateTunnelConfiguration(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id,
-        {
-          mappings: cleanedMappings,
-          catchAll: { service: "http_status:404" }
+    for (const [index, item] of tunnels.entries()) {
+      const name = String(item?.name || "").trim();
+      try {
+        const { mappings: routes, catchAll } = item?.configuration || {};
+        if (!Array.isArray(routes)) {
+          throw new Error("缺少 configuration.mappings。");
         }
-      );
-      const dnsSync = await ensureTunnelDnsRecords(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id,
-        configuration.mappings
-      );
-      return res.json({
-        configuration,
-        dnsSync
-      });
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
-  });
-
-  app.get("/api/tunnels/:id/publish-status", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const configuration = await getTunnelConfiguration(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      const status = await getTunnelPublishStatus(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id,
-        configuration.mappings
-      );
-      return res.json(status);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
-  });
-
-  app.post("/api/tunnels/:id/dns-sync", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const configuration = await getTunnelConfiguration(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      const dnsSync = await ensureTunnelDnsRecords(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id,
-        configuration.mappings
-      );
-      return res.json(dnsSync);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
-  });
-
-  app.post("/api/tunnels/:id/origin-test", requireAuth, async (req, res) => {
-    try {
-      const service = String(req.body?.service || "").trim();
-      if (!service) {
-        return res.status(400).json({ message: "缺少要测试的源站 service 地址。" });
+        // Same cleaning as the editor's save path, so exported `originRequest: null`
+        // and half-filled rows never reach the Cloudflare API.
+        const mappings = normalizeMappings(routes);
+        // Match by id first, then by name so re-importing into another account
+        // updates same-named tunnels instead of creating duplicates.
+        let tunnel = existingById.get(item.id) || existingByName.get(name);
+        const isNew = !tunnel;
+        if (isNew) {
+          tunnel = await createTunnel(accountId, apiToken, {
+            name: name || `imported-${Date.now()}`,
+            tunnel_secret: crypto.randomBytes(32).toString("base64")
+          });
+          existingByName.set(tunnel.name, tunnel);
+        }
+        const configuration = await updateTunnelConfiguration(accountId, apiToken, tunnel.id, { mappings, catchAll });
+        updateLocalCopy(tunnel.id, configuration);
+        results[isNew ? "created" : "updated"] += 1;
+        results.skippedRoutes += routes.length - mappings.length;
+      } catch (error) {
+        results.errors.push({ tunnelId: item?.id || "", name: name || `第 ${index + 1} 项`, message: error.message });
       }
-
-      const result = await testOriginService(service, {
-        noTLSVerify: Boolean(req.body?.originRequest?.noTLSVerify)
-      });
-      return res.json(result);
-    } catch (error) {
-      return res.status(500).json({ message: error.message });
     }
-  });
 
-  app.post("/api/tunnels/:id/start", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const tunnel = await getTunnel(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      // Guard against accidentally kicking off a remote tunnel connection
-      const remoteConnections = Number(tunnel.connections || 0);
-      const force = req.query?.force === "true" || req.body?.force === true;
-      if (remoteConnections > 0 && !force) {
-        return res.status(409).json({
-          message: `该 Tunnel 已有 ${remoteConnections} 个活跃连接（可能在其他服务器运行中），在此启动会将其断开。确认要接管请添加 ?force=true。`
-        });
-      }
-      const runToken = await getTunnelToken(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      const configuration = await getTunnelConfiguration(
-        credentials.accountId,
-        credentials.apiToken,
-        req.params.id
-      );
-      const status = await cloudflaredManager.start({
-        runToken,
-        tunnelId: tunnel.id,
-        tunnelName: tunnel.name,
-        mappings: configuration.mappings,
-        catchAllService: configuration.catchAll?.service || "http_status:404"
-      });
-      return res.json(status);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
-    }
-  });
-
-  app.get("/api/cloudflared/status", requireAuth, async (_req, res) => {
-    return res.json(
-      await cloudflaredManager.getStatus({
-        includeLogs: false
-      })
-    );
-  });
-
-  app.get("/api/tunnels/:id/logs", requireAuth, async (req, res) => {
-    try {
-      return res.json(await cloudflaredManager.getLogs(req.params.id));
-    } catch (error) {
-      return res.status(500).json({ message: error.message });
-    }
-  });
-
-  app.post("/api/tunnels/:id/stop", requireAuth, async (req, res) => {
-    return res.json(await cloudflaredManager.stop(req.params.id));
-  });
-
-  app.post("/api/tunnels/:id/logs/clear", requireAuth, async (req, res) => {
-    return res.json(await cloudflaredManager.clearLogs(req.params.id));
-  });
-
-  app.get("/api/tunnels/:id/metrics", requireAuth, async (req, res) => {
-    try {
-      const metrics = await cloudflaredManager.getMetrics(req.params.id);
-      res.type("text/plain").send(metrics);
-    } catch (error) {
-      res.status(500).json({ message: error.message });
-    }
+    return res.json(results);
   });
 
   app.post("/api/tunnels/batch", requireAuth, async (req, res) => {
-    const { action, tunnelIds } = req.body || {};
-    const ids = Array.isArray(tunnelIds) ? tunnelIds.filter(Boolean) : [];
-    const validActions = new Set(["start", "stop", "delete"]);
-    if (!action || !validActions.has(action)) {
-      return res.status(400).json({ message: "action must be one of: start, stop, delete" });
+    const { action, tunnelIds, force } = req.body || {};
+    const actions = {
+      start: (tunnelId) => startTunnel(tunnelId, { force: force === true }),
+      stop: (tunnelId) => manager.stop(tunnelId),
+      delete: removeTunnel
+    };
+    const ids = [...new Set((Array.isArray(tunnelIds) ? tunnelIds : []).filter(Boolean).map(String))];
+    if (!Object.hasOwn(actions, String(action))) {
+      return res.status(400).json({ message: "action 只能是 start、stop 或 delete。" });
     }
     if (!ids.length) {
-      return res.status(400).json({ message: "tunnelIds must be a non-empty array" });
+      return res.status(400).json({ message: "请至少选择一条 Tunnel。" });
     }
 
-    const results = [];
-    const credentials = await requireCloudflareCredentials();
-    const force = req.body?.force === true;
-
-    for (const tunnelId of ids) {
+    const results = await mapWithConcurrency(ids, 4, async (tunnelId) => {
       try {
-        if (action === "start") {
-          const tunnel = await getTunnel(credentials.accountId, credentials.apiToken, tunnelId);
-          const remoteConnections = Number(tunnel.connections || 0);
-          if (remoteConnections > 0 && !force) {
-            results.push({ tunnelId, success: false, error: `已有 ${remoteConnections} 个活跃连接，可能在其他服务器运行中` });
-            continue;
-          }
-          const runToken = await getTunnelToken(credentials.accountId, credentials.apiToken, tunnelId);
-          const configuration = await getTunnelConfiguration(credentials.accountId, credentials.apiToken, tunnelId);
-          await cloudflaredManager.start({
-            runToken,
-            tunnelId: tunnel.id,
-            tunnelName: tunnel.name,
-            mappings: configuration.mappings,
-            catchAllService: configuration.catchAll?.service || "http_status:404"
-          });
-          results.push({ tunnelId, success: true });
-        } else if (action === "stop") {
-          await cloudflaredManager.stop(tunnelId);
-          results.push({ tunnelId, success: true });
-        } else if (action === "delete") {
-          // Only delete if tunnel is not currently running locally
-          const managedStatus = await cloudflaredManager.getManagedTunnelStatus(tunnelId).catch(() => ({ running: false }));
-          if (managedStatus.running) {
-            results.push({ tunnelId, success: false, error: "该 Tunnel 正在本机运行，请先停止。" });
-          } else {
-            await deleteTunnel(credentials.accountId, credentials.apiToken, tunnelId);
-            results.push({ tunnelId, success: true });
-          }
-        }
+        await actions[action](tunnelId);
+        return { tunnelId, success: true };
       } catch (error) {
-        results.push({ tunnelId, success: false, error: error.message });
+        return { tunnelId, success: false, error: error.message, code: error.code || "" };
       }
-    }
-
+    });
     const succeeded = results.filter((item) => item.success).length;
     return res.json({
       results,
@@ -945,76 +658,100 @@ async function bootstrap() {
     });
   });
 
-  app.get("/api/health", async (_req, res) => {
-    const binaryReady = await cloudflaredManager.isBinaryUsable(
-      (await cloudflaredManager.getRuntimeConfig()).binaryPath
-    );
-    const runtimeStatus = await cloudflaredManager.getStatus({ includeLogs: false });
-    return res.json({
-      status: "ok",
-      uptime: process.uptime(),
-      cloudflared: {
-        binaryReady,
-        version: cloudflaredManager.binaryVersion,
-        managedProcesses: runtimeStatus.processCount,
-        runningProcesses: runtimeStatus.runningCount
-      }
-    });
+  app.get("/api/tunnels/:id", requireAuth, async (req, res) => {
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const [tunnel, configuration] = await Promise.all([
+      getTunnel(accountId, apiToken, req.params.id),
+      getTunnelConfiguration(accountId, apiToken, req.params.id)
+    ]);
+    return res.json({ ...tunnel, configuration });
   });
 
-  app.post("/api/tunnels/import", requireAuth, async (req, res) => {
-    try {
-      const credentials = await requireCloudflareCredentials();
-      const importData = req.body;
-      const tunnels = Array.isArray(importData?.tunnels) ? importData.tunnels : [];
-      if (!tunnels.length) {
-        return res.status(400).json({ message: "导入数据中没有找到 Tunnel 配置。" });
-      }
-
-      const existingTunnels = await listTunnels(credentials.accountId, credentials.apiToken);
-      const existingById = new Map(existingTunnels.map((t) => [t.id, t]));
-      const existingByName = new Map(existingTunnels.map((t) => [String(t.name || "").trim(), t]));
-
-      const results = { created: 0, updated: 0, errors: [] };
-
-      for (const item of tunnels) {
-        try {
-          // Same cleaning as the editor's save path, so exported `originRequest: null`
-          // and half-filled rows never reach the Cloudflare API.
-          const mappings = (Array.isArray(item.configuration?.mappings) ? item.configuration.mappings : [])
-            .map(normalizeMappingInput)
-            .filter((mapping) => mapping.hostname && mapping.service);
-          // Match by id first, then by name so re-importing into another account
-          // updates same-named tunnels instead of creating duplicates.
-          const existing = existingById.get(item.id) || existingByName.get(String(item.name || "").trim());
-          if (existing) {
-            await updateTunnelConfiguration(credentials.accountId, credentials.apiToken, existing.id, { mappings });
-            results.updated += 1;
-          } else {
-            const newTunnel = await createTunnel(credentials.accountId, credentials.apiToken, {
-              name: String(item.name || "").trim() || `imported-${Date.now()}`,
-              tunnel_secret: crypto.randomBytes(32).toString("base64")
-            });
-            existingByName.set(newTunnel.name, newTunnel);
-            await updateTunnelConfiguration(credentials.accountId, credentials.apiToken, newTunnel.id, { mappings });
-            results.created += 1;
-          }
-        } catch (error) {
-          results.errors.push({
-            tunnelId: item.id || "unknown",
-            name: item.name || "unknown",
-            message: error.message
-          });
-        }
-      }
-
-      return res.json(results);
-    } catch (error) {
-      return res.status(error.status || 500).json({
-        message: error.message,
-        details: error.details || null
-      });
+  app.put("/api/tunnels/:id", requireAuth, async (req, res) => {
+    const name = String(req.body?.name || "").trim();
+    if (!name) {
+      return res.status(400).json({ message: "请填写 Tunnel 名称。" });
     }
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const tunnel = await updateTunnel(accountId, apiToken, req.params.id, { name });
+    manager.updateDetails(tunnel.id, { tunnelName: tunnel.name }).catch(reportLocalCopyError);
+    return res.json(tunnel);
+  });
+
+  app.delete("/api/tunnels/:id", requireAuth, async (req, res) => {
+    return res.json({ success: true, result: await removeTunnel(req.params.id) });
+  });
+
+  function reportLocalCopyError(error) {
+    console.error("Failed to update the local copy of a tunnel:", error.message);
+  }
+
+  // Not awaited by callers: it waits for a start or stop in progress, and what
+  // the user asked for is already done at Cloudflare.
+  function updateLocalCopy(tunnelId, { mappings, catchAll }) {
+    manager.updateDetails(tunnelId, { mappings, catchAllService: catchAll.service }).catch(reportLocalCopyError);
+  }
+
+  app.put("/api/tunnels/:id/configuration", requireAuth, async (req, res) => {
+    if (!Array.isArray(req.body?.mappings)) {
+      return res.status(400).json({ message: "缺少 mappings。" });
+    }
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const configuration = await updateTunnelConfiguration(accountId, apiToken, req.params.id, {
+      mappings: normalizeMappings(req.body.mappings)
+    });
+    updateLocalCopy(req.params.id, configuration);
+
+    // The routes are saved at this point, whatever happens to the DNS records.
+    const dnsSync = await ensureTunnelDnsRecords(accountId, apiToken, req.params.id, configuration.mappings).catch(
+      (error) => ({ items: [], summary: null, error: error.message })
+    );
+    return res.json({ configuration, dnsSync });
+  });
+
+  app.get("/api/tunnels/:id/publish-status", requireAuth, async (req, res) => {
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const { mappings } = await getTunnelConfiguration(accountId, apiToken, req.params.id);
+    return res.json(await getTunnelPublishStatus(accountId, apiToken, req.params.id, mappings));
+  });
+
+  app.post("/api/tunnels/:id/dns-sync", requireAuth, async (req, res) => {
+    const { accountId, apiToken } = await requireCloudflareCredentials();
+    const { mappings } = await getTunnelConfiguration(accountId, apiToken, req.params.id);
+    return res.json(await ensureTunnelDnsRecords(accountId, apiToken, req.params.id, mappings));
+  });
+
+  app.post("/api/tunnels/:id/origin-test", requireAuth, async (req, res) => {
+    const service = String(req.body?.service || "").trim();
+    if (!service) {
+      return res.status(400).json({ message: "缺少要测试的源站 service 地址。" });
+    }
+    return res.json(await checkOrigin(service, { noTLSVerify: Boolean(req.body?.originRequest?.noTLSVerify) }));
+  });
+
+  app.post("/api/tunnels/:id/start", requireAuth, async (req, res) => {
+    const force = req.query?.force === "true" || req.body?.force === true;
+    return res.json(await startTunnel(req.params.id, { force }));
+  });
+
+  app.post("/api/tunnels/:id/stop", requireAuth, async (req, res) => {
+    return res.json(await manager.stop(req.params.id));
+  });
+
+  app.post("/api/tunnels/:id/restart", requireAuth, async (req, res) => {
+    return res.json(await manager.restart(req.params.id));
+  });
+
+  app.get("/api/tunnels/:id/logs", requireAuth, async (req, res) => {
+    return res.json(await manager.getLogs(req.params.id));
+  });
+
+  app.post("/api/tunnels/:id/logs/clear", requireAuth, async (req, res) => {
+    return res.json(await manager.clearLogs(req.params.id));
+  });
+
+  app.get("/api/tunnels/:id/metrics", requireAuth, async (req, res) => {
+    return res.type("text/plain").send(await manager.getMetrics(req.params.id));
   });
 
   app.use("/api", (_req, res) => {
@@ -1022,64 +759,74 @@ async function bootstrap() {
   });
 
   app.use((_req, res) => {
-    res.sendFile(path.resolve(useDist ? distRoot : publicRoot, "index.html"));
+    if (!fs.existsSync(entryPage)) {
+      return res.status(503).type("text/plain").send("前端还没有构建，请先在项目目录运行 npm run build，再刷新页面。");
+    }
+    return res.sendFile(entryPage);
   });
 
-  // Express 5 forwards rejected async handlers here; answer API calls with JSON
-  // so the client can show the real message instead of an HTML error page.
-  // eslint-disable-next-line no-unused-vars
+  // Express 5 forwards rejected async handlers here, so the routes above do not
+  // catch anything themselves. API calls get JSON the client can show.
   app.use((error, req, res, _next) => {
-    const status = Number(error?.status || error?.statusCode || 500);
+    // Cloudflare's 401/403 are about its API token. Passed on unchanged, a 401 would
+    // tell the browser that the panel session is over and sign the user out.
+    const status = error?.category === "auth" ? 502 : Number(error?.status || error?.statusCode || 500);
     if (status >= 500) {
-      console.error(error);
+      // Errors with a status were raised on purpose; only the others need a stack trace.
+      console.error(`${req.method} ${req.path}:`, error?.status ? error.message : error);
     }
     if (req.path.startsWith("/api")) {
       return res.status(status).json({
         message: error?.message || "服务器内部错误。",
-        details: error?.details || null
+        code: error?.code || "",
+        details: error?.details || (error?.logs?.length ? { logs: error.logs } : null)
       });
     }
     return res.status(status).send("Internal Server Error");
   });
 
   const sslConfig = config.server.ssl || {};
-  let httpsServer = null;
+  let tlsOptions = null;
   if (sslConfig.enabled && sslConfig.certPath && sslConfig.keyPath) {
     const certPath = path.resolve(process.cwd(), sslConfig.certPath);
     const keyPath = path.resolve(process.cwd(), sslConfig.keyPath);
-    if (!fs.existsSync(certPath) || !fs.existsSync(keyPath)) {
-      console.warn("SSL is enabled but cert/key files are missing, falling back to HTTP only.");
+    if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+      tlsOptions = { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) };
     } else {
-      const tlsOptions = {
-        cert: fs.readFileSync(certPath),
-        key: fs.readFileSync(keyPath)
-      };
-      httpsServer = https.createServer(tlsOptions, app);
-      httpsServer.listen(port, host, () => {
-        console.log(
-          `Cloudflare Tunnel XUI listening on https://${host}:${port}`
-        );
-      });
+      console.warn("SSL is enabled but cert/key files are missing, falling back to HTTP only.");
     }
   }
 
-  let server = null;
-  if (!httpsServer) {
-    server = app.listen(port, host, () => {
-      console.log(
-        `Cloudflare Tunnel XUI listening on http://${host}:${port}`
-      );
-    });
-  } else {
-    server = httpsServer;
-  }
+  const server = tlsOptions ? https.createServer(tlsOptions, app) : http.createServer(app);
+  server.once("error", (error) => {
+    console.error(`Cannot listen on ${host}:${port}: ${error.message}`);
+    process.exit(1);
+  });
+  server.listen(port, host, () => {
+    console.log(`Cloudflare Tunnel XUI listening on ${tlsOptions ? "https" : "http"}://${host}:${port}`);
 
+    // The panel has to be reachable while this goes on: a download can take
+    // minutes, and a connector without network keeps being retried.
+    manager.binary.ensureReady().catch((error) => console.error("cloudflared is not available:", error.message));
+    manager.startSupervision();
+    const autoStart = config.cloudflared.autoStart !== false;
+    if (!autoStart) {
+      console.log("Auto-start disabled (cloudflared.autoStart = false), stopped tunnels stay stopped.");
+    }
+    manager.restoreAll({ autoStart }).catch((error) => console.error("Failed to restore tunnels:", error.message));
+  });
+
+  let shuttingDown = false;
   async function shutdown(signal) {
-    console.log(`Received ${signal}, stopping managed cloudflared processes...`);
-    await cloudflaredManager.stopAll().catch(() => null);
-    if (server) {
-      server.close(() => process.exit(0));
+    if (shuttingDown) {
+      process.exit(1); // asked twice, e.g. a second Ctrl+C
     }
+    shuttingDown = true;
+    console.log(`Received ${signal}, stopping cloudflared processes...`);
+    setTimeout(() => process.exit(1), SHUTDOWN_LIMIT_MS).unref();
+    server.close();
+    await manager.shutdown();
+    process.exit(0);
   }
 
   process.on("SIGINT", () => shutdown("SIGINT"));

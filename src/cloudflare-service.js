@@ -2,25 +2,17 @@
 
 const API_BASE_URL = process.env.CLOUDFLARE_API_BASE_URL || "https://api.cloudflare.com/client/v4";
 const API_TIMEOUT_MS = 10000;
+const MAX_RETRY_DELAY_MS = 5000;
 
-const TUNNEL_REQUIRED_PERMISSION_NAMES = [
-  "Cloudflare Tunnel Read",
-  "Cloudflare Tunnel Write",
-  "Cloudflare One Connectors Read",
-  "Cloudflare One Connectors Write",
-  "Cloudflare One Connector: cloudflared Read",
-  "Cloudflare One Connector: cloudflared Write"
-];
-
-const DNS_REQUIRED_PERMISSION_NAMES = [
-  "Zone Read",
-  "DNS Read",
-  "DNS Write"
-];
-
-const OPTIONAL_PERMISSION_NAMES = [
-  "API Tokens Read"
-];
+// Connection failures that happen before a request is sent.
+const NOT_SENT_CODES = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "UND_ERR_CONNECT_TIMEOUT"
+]);
 
 function createCloudflareError(message, extras = {}) {
   const error = new Error(message);
@@ -128,31 +120,34 @@ function classifyCloudflareResponseError(response, data) {
   });
 }
 
+// A POST whose answer got lost may still have gone through. Repeating it would
+// create a second tunnel or DNS record, so only repeat what surely did nothing.
+function canRepeat(method, error) {
+  return error.retryable && (method !== "POST" || error.status === 429 || error.notSent);
+}
+
 async function requestCloudflare(path, { method = "GET", token, body, retries = 2 } = {}) {
-  let lastError = null;
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    if (attempt > 0) {
-      const delay = Math.min(500 * (2 ** (attempt - 1)), 4000);
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return await requestCloudflareOnce(path, { method, token, body });
     } catch (error) {
-      lastError = error;
-      if (!error.retryable || attempt >= retries) {
+      const delay = Number(error.retryAfter) * 1000 || 500 * 2 ** attempt;
+      if (attempt >= retries || !canRepeat(method, error) || delay > MAX_RETRY_DELAY_MS) {
         throw error;
       }
+      await new Promise((resolve) => {
+        setTimeout(resolve, delay);
+      });
     }
   }
-  throw lastError;
 }
 
-async function requestCloudflareOnce(path, { method = "GET", token, body } = {}) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+async function requestCloudflareOnce(path, { method, token, body }) {
   let response;
+  let text;
 
   try {
+    // The limit covers the body too: a connection may stall after the headers.
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers: {
@@ -160,12 +155,11 @@ async function requestCloudflareOnce(path, { method = "GET", token, body } = {})
         "Content-Type": "application/json"
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: controller.signal
+      signal: AbortSignal.timeout(API_TIMEOUT_MS)
     });
+    text = await response.text();
   } catch (error) {
-    clearTimeout(timeout);
-
-    if (error?.name === "AbortError") {
+    if (error?.name === "TimeoutError") {
       throw createCloudflareError("Cloudflare API 请求超时，请检查网络或稍后重试。", {
         status: 504,
         details: { path, method },
@@ -175,20 +169,23 @@ async function requestCloudflareOnce(path, { method = "GET", token, body } = {})
       });
     }
 
-    throw createCloudflareError(`Cloudflare API 网络请求失败：${error.message}`, {
+    const reason = error.cause?.code || error.cause?.message || error.message;
+    throw createCloudflareError(`连接 Cloudflare API 失败（${reason}），请检查主机的网络和 DNS。`, {
       status: 502,
       details: { path, method },
       code: "cf_network",
       category: "network",
-      retryable: true
+      retryable: true,
+      notSent: NOT_SENT_CODES.has(error.cause?.code)
     });
   }
-  clearTimeout(timeout);
 
-  const contentType = response.headers.get("content-type") || "";
-  const data = contentType.includes("application/json")
-    ? await response.json().catch(() => ({}))
-    : { message: await response.text().catch(() => "") };
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (_error) {
+    data = { message: text.slice(0, 500) };
+  }
 
   if (!response.ok || data.success === false) {
     throw classifyCloudflareResponseError(response, data);
@@ -197,35 +194,66 @@ async function requestCloudflareOnce(path, { method = "GET", token, body } = {})
   return data;
 }
 
+function tunnelPath(accountId, tunnelId = "", suffix = "") {
+  const base = `/accounts/${encodeURIComponent(accountId)}/cfd_tunnel`;
+  return tunnelId ? `${base}/${encodeURIComponent(tunnelId)}${suffix}` : base;
+}
+
+/** Edge connections grouped by the cloudflared process holding them (normally four each). */
+function groupConnectors(connections) {
+  const connectors = new Map();
+  for (const connection of connections) {
+    const id = connection.client_id || "";
+    if (!connectors.has(id)) {
+      connectors.set(id, {
+        id,
+        connections: 0,
+        originIp: connection.origin_ip || "",
+        version: connection.client_version || "",
+        openedAt: connection.opened_at || null
+      });
+    }
+    connectors.get(id).connections += 1;
+  }
+  return [...connectors.values()];
+}
+
 function normalizeTunnel(tunnel) {
+  const connections = Array.isArray(tunnel.connections) ? tunnel.connections : [];
   return {
     id: tunnel.id,
     name: tunnel.name,
     createdAt: tunnel.created_at,
     deletedAt: tunnel.deleted_at,
     status: tunnel.status,
-    connections: Array.isArray(tunnel.connections) ? tunnel.connections.length : 0,
-    metadata: tunnel.metadata || {},
-    remoteConfig: Boolean(tunnel.remote_config),
-    tunnelSecret: tunnel.tunnel_secret || "",
-    connsActiveAt: tunnel.conns_active_at || null
+    connections: connections.length,
+    connectors: groupConnectors(connections),
+    metadata: tunnel.metadata || {}
   };
 }
 
 function normalizeTunnelConfiguration(result) {
   const config = result?.config || {};
-  const ingressRules = Array.isArray(config.ingress) ? config.ingress : [];
-  const mappings = ingressRules
-    .filter((rule) => rule && rule.hostname && rule.service)
-    .map((rule) => ({
-      hostname: rule.hostname,
-      service: rule.service,
-      path: rule.path || "",
-      originRequest: rule.originRequest || null
-    }));
-  const catchAll = ingressRules.find(
-    (rule) => rule && !rule.hostname && typeof rule.service === "string"
-  ) || { service: "http_status:404" };
+  const rules = (Array.isArray(config.ingress) ? config.ingress : []).filter((rule) => rule?.service);
+  // Only a rule without hostname *and* path matches everything; it is the last one.
+  const catchAll = rules.findLast((rule) => !rule.hostname && !rule.path) || { service: "http_status:404" };
+  const mappings = [];
+  const hiddenRules = [];
+
+  for (const rule of rules) {
+    if (rule.hostname) {
+      mappings.push({
+        hostname: rule.hostname,
+        service: rule.service,
+        path: rule.path || "",
+        originRequest: rule.originRequest || null
+      });
+    } else if (rule.path) {
+      // Valid, but the route editor has no way to show it. Rules are matched in
+      // order, so its place has to be kept as well.
+      hiddenRules.push({ rule, position: mappings.length });
+    }
+  }
 
   return {
     version: result?.version || 1,
@@ -233,6 +261,7 @@ function normalizeTunnelConfiguration(result) {
     createdAt: result?.created_at || null,
     config,
     mappings,
+    hiddenRules,
     catchAll
   };
 }
@@ -266,9 +295,8 @@ async function listTunnels(accountId, token) {
   for (let page = 1; page <= maxPages; page += 1) {
     // Without is_deleted=false Cloudflare also returns soft-deleted tunnels,
     // which made deleted tunnels reappear in the list after a refresh.
-    // eslint-disable-next-line no-await-in-loop
     const data = await requestCloudflare(
-      `/accounts/${accountId}/cfd_tunnel?is_deleted=false&per_page=${perPage}&page=${page}`,
+      `${tunnelPath(accountId)}?is_deleted=false&per_page=${perPage}&page=${page}`,
       { token }
     );
     const items = Array.isArray(data.result) ? data.result : [];
@@ -282,59 +310,46 @@ async function listTunnels(accountId, token) {
 }
 
 async function getTunnel(accountId, token, tunnelId) {
-  const data = await requestCloudflare(
-    `/accounts/${accountId}/cfd_tunnel/${tunnelId}`,
-    { token }
-  );
+  const data = await requestCloudflare(tunnelPath(accountId, tunnelId), { token });
   return normalizeTunnel(data.result);
 }
 
 async function createTunnel(accountId, token, payload) {
-  const data = await requestCloudflare(`/accounts/${accountId}/cfd_tunnel`, {
+  const data = await requestCloudflare(tunnelPath(accountId), {
     method: "POST",
+    token,
+    // The panel edits routes through the API, so they have to live at Cloudflare.
+    // Without this the API creates a tunnel that expects a local config file.
+    body: { config_src: "cloudflare", ...payload }
+  });
+  return normalizeTunnel(data.result);
+}
+
+async function updateTunnel(accountId, token, tunnelId, payload) {
+  const data = await requestCloudflare(tunnelPath(accountId, tunnelId), {
+    method: "PATCH",
     token,
     body: payload
   });
   return normalizeTunnel(data.result);
 }
 
-async function updateTunnel(accountId, token, tunnelId, payload) {
-  const data = await requestCloudflare(
-    `/accounts/${accountId}/cfd_tunnel/${tunnelId}`,
-    {
-      method: "PATCH",
-      token,
-      body: payload
-    }
-  );
-  return normalizeTunnel(data.result);
-}
-
 async function deleteTunnel(accountId, token, tunnelId) {
-  const data = await requestCloudflare(
-    `/accounts/${accountId}/cfd_tunnel/${tunnelId}`,
-    {
-      method: "DELETE",
-      token
-    }
-  );
+  const data = await requestCloudflare(tunnelPath(accountId, tunnelId), {
+    method: "DELETE",
+    token
+  });
   return data.result;
 }
 
 async function getTunnelToken(accountId, token, tunnelId) {
-  const data = await requestCloudflare(
-    `/accounts/${accountId}/cfd_tunnel/${tunnelId}/token`,
-    { token }
-  );
+  const data = await requestCloudflare(tunnelPath(accountId, tunnelId, "/token"), { token });
   return data.result;
 }
 
 async function getTunnelConfiguration(accountId, token, tunnelId) {
   try {
-    const data = await requestCloudflare(
-      `/accounts/${accountId}/cfd_tunnel/${tunnelId}/configurations`,
-      { token }
-    );
+    const data = await requestCloudflare(tunnelPath(accountId, tunnelId, "/configurations"), { token });
     return normalizeTunnelConfiguration(data.result);
   } catch (error) {
     if (isMissingTunnelConfigurationError(error)) {
@@ -344,40 +359,34 @@ async function getTunnelConfiguration(accountId, token, tunnelId) {
   }
 }
 
-async function updateTunnelConfiguration(accountId, token, tunnelId, payload) {
+/** Replaces the routes of a tunnel, and its catch-all rule if one is given. The rest of its configuration stays. */
+async function updateTunnelConfiguration(accountId, token, tunnelId, { mappings = [], catchAll } = {}) {
   const current = await getTunnelConfiguration(accountId, token, tunnelId);
-  const mappings = Array.isArray(payload?.mappings) ? payload.mappings : [];
   const ingress = mappings.map((mapping) => {
     const rule = {
       hostname: String(mapping.hostname || "").trim(),
       service: String(mapping.service || "").trim()
     };
-
     if (mapping.path) {
       rule.path = String(mapping.path).trim();
     }
-    if (mapping.originRequest && typeof mapping.originRequest === "object") {
+    if (mapping.originRequest && Object.keys(mapping.originRequest).length) {
       rule.originRequest = mapping.originRequest;
     }
-
     return rule;
   });
 
-  ingress.push(payload?.catchAll?.service ? payload.catchAll : current.catchAll || { service: "http_status:404" });
+  // From the back, so that earlier insertions do not shift later positions.
+  for (const { rule, position } of [...current.hiddenRules].reverse()) {
+    ingress.splice(Math.min(position, ingress.length), 0, rule);
+  }
+  ingress.push(catchAll?.service ? catchAll : current.catchAll);
 
-  const nextConfig = {
-    ...current.config,
-    ingress
-  };
-
-  const data = await requestCloudflare(
-    `/accounts/${accountId}/cfd_tunnel/${tunnelId}/configurations`,
-    {
-      method: "PUT",
-      token,
-      body: { config: nextConfig }
-    }
-  );
+  const data = await requestCloudflare(tunnelPath(accountId, tunnelId, "/configurations"), {
+    method: "PUT",
+    token,
+    body: { config: { ...current.config, ingress } }
+  });
   return normalizeTunnelConfiguration(data.result);
 }
 
@@ -437,16 +446,13 @@ async function updateDnsRecord(zoneId, token, recordId, payload) {
 
 async function probeTunnelWriteCapability(accountId, token) {
   try {
-    await requestCloudflare(
-      `/accounts/${accountId}/cfd_tunnel/00000000-0000-0000-0000-000000000000`,
-      {
-        method: "PATCH",
-        token,
-        body: {
-          name: "write-probe"
-        }
+    await requestCloudflare(tunnelPath(accountId, "00000000-0000-0000-0000-000000000000"), {
+      method: "PATCH",
+      token,
+      body: {
+        name: "write-probe"
       }
-    );
+    });
     return true;
   } catch (error) {
     if (error?.status === 403) {
@@ -536,13 +542,12 @@ function normalizeDnsRecords(records, hostname) {
     }));
 }
 
-function inspectHostnameDnsState(hostname, service, zone, records, expectedTarget) {
+function inspectHostnameDnsState(hostname, zone, records, expectedTarget) {
   const normalizedRecords = normalizeDnsRecords(records, hostname);
 
   if (!normalizedRecords.length) {
     return {
       hostname,
-      service,
       status: "missing_record",
       zoneName: zone.name,
       dnsRecords: [],
@@ -554,7 +559,6 @@ function inspectHostnameDnsState(hostname, service, zone, records, expectedTarge
   if (nonCnameRecords.length) {
     return {
       hostname,
-      service,
       status: "record_conflict",
       zoneName: zone.name,
       dnsRecords: normalizedRecords,
@@ -566,7 +570,6 @@ function inspectHostnameDnsState(hostname, service, zone, records, expectedTarge
   if (normalizedRecords.length > 1) {
     return {
       hostname,
-      service,
       status: "record_conflict",
       zoneName: zone.name,
       dnsRecords: normalizedRecords,
@@ -577,7 +580,6 @@ function inspectHostnameDnsState(hostname, service, zone, records, expectedTarge
   if (cnameRecord.content !== expectedTarget) {
     return {
       hostname,
-      service,
       status: "record_mismatch",
       zoneName: zone.name,
       dnsRecords: normalizedRecords,
@@ -588,7 +590,6 @@ function inspectHostnameDnsState(hostname, service, zone, records, expectedTarge
   if (!cnameRecord.proxied) {
     return {
       hostname,
-      service,
       status: "published_warning",
       zoneName: zone.name,
       dnsRecords: normalizedRecords,
@@ -598,7 +599,6 @@ function inspectHostnameDnsState(hostname, service, zone, records, expectedTarge
 
   return {
     hostname,
-    service,
     status: "published",
     zoneName: zone.name,
     dnsRecords: normalizedRecords,
@@ -623,45 +623,54 @@ function translatePublishStatusCheckError(error) {
   return error;
 }
 
-async function getTunnelPublishStatus(accountId, token, tunnelId, mappings) {
-  const expectedTarget = normalizeHostname(`${tunnelId}.cfargotunnel.com`);
+/**
+ * Runs `handle(hostname, zone, records)` once for each hostname in `mappings` and
+ * returns one item per hostname; routes may share one and differ in their path
+ * only. A hostname that cannot be handled does not affect the others.
+ */
+async function handleHostnames(accountId, token, mappings, handle) {
   const zones = await listZones(accountId, token).catch((error) => {
     throw translatePublishStatusCheckError(error);
   });
 
-  const items = await Promise.all(
-    (Array.isArray(mappings) ? mappings : []).map(async (mapping) => {
-      const hostname = normalizeHostname(mapping?.hostname);
-      const service = String(mapping?.service || "").trim();
+  const handleOne = async (hostname) => {
+    const incomplete = { zoneName: "", dnsRecords: [], action: "skipped" };
+    if (!hostname) {
+      return {
+        ...incomplete,
+        status: "missing_hostname",
+        message: "这条映射还没有填写 hostname，暂时无法处理它的 DNS 记录。"
+      };
+    }
+    const zone = findBestZoneForHostname(hostname, zones);
+    if (!zone) {
+      return {
+        ...incomplete,
+        status: "zone_not_found",
+        message: `当前 API Token 可访问的 Zone 里没有「${hostname}」所属的域名，无法处理它的 DNS 记录。`
+      };
+    }
+    try {
+      return await handle(hostname, zone, await listDnsRecords(zone.id, token, hostname));
+    } catch (error) {
+      return {
+        ...incomplete,
+        zoneName: zone.name,
+        status: "check_failed",
+        action: "failed",
+        message: `「${hostname}」：${translatePublishStatusCheckError(error).message}`
+      };
+    }
+  };
 
-      if (!hostname) {
-        return {
-          hostname: "",
-          service,
-          status: "missing_hostname",
-          zoneName: "",
-          dnsRecords: [],
-          message: "这条映射还没有填写 hostname，暂时无法检查发布状态。"
-        };
-      }
+  const hostnames = new Set((mappings || []).map((mapping) => normalizeHostname(mapping?.hostname)));
+  return Promise.all([...hostnames].map(async (hostname) => ({ ...(await handleOne(hostname)), hostname })));
+}
 
-      const zone = findBestZoneForHostname(hostname, zones);
-      if (!zone) {
-        return {
-          hostname,
-          service,
-          status: "zone_not_found",
-          zoneName: "",
-          dnsRecords: [],
-          message: `当前 API Token 可访问的 Zone 里没有找到「${hostname}」所属域名，暂时无法检查它是否已发布。`
-        };
-      }
-
-      const records = await listDnsRecords(zone.id, token, hostname).catch((error) => {
-        throw translatePublishStatusCheckError(error);
-      });
-      return inspectHostnameDnsState(hostname, service, zone, records, expectedTarget);
-    })
+async function getTunnelPublishStatus(accountId, token, tunnelId, mappings) {
+  const expectedTarget = normalizeHostname(`${tunnelId}.cfargotunnel.com`);
+  const items = await handleHostnames(accountId, token, mappings, (hostname, zone, records) =>
+    inspectHostnameDnsState(hostname, zone, records, expectedTarget)
   );
 
   return {
@@ -675,126 +684,43 @@ async function getTunnelPublishStatus(accountId, token, tunnelId, mappings) {
 
 async function ensureTunnelDnsRecords(accountId, token, tunnelId, mappings) {
   const expectedTarget = normalizeHostname(`${tunnelId}.cfargotunnel.com`);
-  const zones = await listZones(accountId, token).catch((error) => {
-    throw translatePublishStatusCheckError(error);
+
+  const items = await handleHostnames(accountId, token, mappings, async (hostname, zone, records) => {
+    const state = inspectHostnameDnsState(hostname, zone, records, expectedTarget);
+    const record = { type: "CNAME", name: hostname, content: expectedTarget, proxied: true, ttl: 1 };
+    const published = (action, saved, message) => ({
+      status: "published",
+      action,
+      zoneName: zone.name,
+      dnsRecords: normalizeDnsRecords([saved], hostname),
+      message
+    });
+
+    switch (state.status) {
+      case "published":
+        return { ...state, action: "unchanged" };
+      case "missing_record":
+        return published(
+          "created",
+          await createDnsRecord(zone.id, token, record),
+          `已为「${hostname}」创建 CNAME，当前指向这个 Tunnel。`
+        );
+      case "published_warning":
+        return published(
+          "updated",
+          await updateDnsRecord(zone.id, token, state.dnsRecords[0].id, record),
+          `「${hostname}」已更新为指向当前 Tunnel，并启用 Proxied。`
+        );
+      case "record_mismatch":
+        return published(
+          "updated",
+          await updateDnsRecord(zone.id, token, state.dnsRecords[0].id, record),
+          `「${hostname}」原本指向了别的目标，现已更新为当前 Tunnel。`
+        );
+      default:
+        return { ...state, action: "skipped" };
+    }
   });
-
-  const items = await Promise.all(
-    (Array.isArray(mappings) ? mappings : []).map(async (mapping) => {
-      const hostname = normalizeHostname(mapping?.hostname);
-      const service = String(mapping?.service || "").trim();
-
-      if (!hostname) {
-        return {
-          hostname: "",
-          service,
-          status: "missing_hostname",
-          action: "skipped",
-          zoneName: "",
-          dnsRecords: [],
-          message: "这条映射还没有填写 hostname，已跳过 DNS 同步。"
-        };
-      }
-
-      const zone = findBestZoneForHostname(hostname, zones);
-      if (!zone) {
-        return {
-          hostname,
-          service,
-          status: "zone_not_found",
-          action: "skipped",
-          zoneName: "",
-          dnsRecords: [],
-          message: `当前 API Token 可访问的 Zone 里没有找到「${hostname}」所属域名，无法自动创建 DNS 记录。`
-        };
-      }
-
-      const records = await listDnsRecords(zone.id, token, hostname).catch((error) => {
-        throw translatePublishStatusCheckError(error);
-      });
-      const currentState = inspectHostnameDnsState(hostname, service, zone, records, expectedTarget);
-
-      if (currentState.status === "published") {
-        return {
-          ...currentState,
-          action: "unchanged"
-        };
-      }
-
-      if (currentState.status === "published_warning") {
-        const currentRecord = currentState.dnsRecords[0];
-        const updatedRecord = await updateDnsRecord(zone.id, token, currentRecord.id, {
-          type: "CNAME",
-          name: hostname,
-          content: expectedTarget,
-          proxied: true,
-          ttl: 1
-        }).catch((error) => {
-          throw translatePublishStatusCheckError(error);
-        });
-
-        return {
-          hostname,
-          service,
-          status: "published",
-          action: "updated",
-          zoneName: zone.name,
-          dnsRecords: normalizeDnsRecords([updatedRecord], hostname),
-          message: `「${hostname}」已更新为指向当前 Tunnel，并启用 Proxied。`
-        };
-      }
-
-      if (currentState.status === "missing_record") {
-        const createdRecord = await createDnsRecord(zone.id, token, {
-          type: "CNAME",
-          name: hostname,
-          content: expectedTarget,
-          proxied: true,
-          ttl: 1
-        }).catch((error) => {
-          throw translatePublishStatusCheckError(error);
-        });
-
-        return {
-          hostname,
-          service,
-          status: "published",
-          action: "created",
-          zoneName: zone.name,
-          dnsRecords: normalizeDnsRecords([createdRecord], hostname),
-          message: `已为「${hostname}」创建 CNAME，当前指向这个 Tunnel。`
-        };
-      }
-
-      if (currentState.status === "record_mismatch" && currentState.dnsRecords.length === 1 && currentState.dnsRecords[0].type === "CNAME") {
-        const currentRecord = currentState.dnsRecords[0];
-        const updatedRecord = await updateDnsRecord(zone.id, token, currentRecord.id, {
-          type: "CNAME",
-          name: hostname,
-          content: expectedTarget,
-          proxied: true,
-          ttl: 1
-        }).catch((error) => {
-          throw translatePublishStatusCheckError(error);
-        });
-
-        return {
-          hostname,
-          service,
-          status: "published",
-          action: "updated",
-          zoneName: zone.name,
-          dnsRecords: normalizeDnsRecords([updatedRecord], hostname),
-          message: `「${hostname}」原本指向了别的目标，现已更新为当前 Tunnel。`
-        };
-      }
-
-      return {
-        ...currentState,
-        action: "skipped"
-      };
-    })
-  );
 
   return {
     tunnelId,
@@ -805,195 +731,88 @@ async function ensureTunnelDnsRecords(accountId, token, tunnelId, mappings) {
   };
 }
 
-async function verifyApiToken(token) {
-  return requestCloudflare("/user/tokens/verify", { token });
+/** Expiry date and permission names, as far as the token may read them itself. */
+async function describeApiToken(token) {
+  try {
+    const { result } = await requestCloudflare("/user/tokens/verify", { token });
+    const details = await requestCloudflare(`/user/tokens/${result.id}`, { token }).catch(() => null);
+    const groups = (details?.result?.policies || []).flatMap((policy) => policy.permission_groups || []);
+    return { expiresOn: result.expires_on || null, granted: [...new Set(groups.map((group) => group.name))] };
+  } catch (_error) {
+    return { expiresOn: null, granted: [] }; // Such as a token that belongs to the account, not to a user.
+  }
 }
 
-async function getApiTokenDetails(token, tokenId) {
-  return requestCloudflare(`/user/tokens/${tokenId}`, { token });
+/** Being refused says something about the token; a connection problem does not and is passed on. */
+function asRefusal(error, explanation) {
+  if (error.retryable || !error.status) {
+    throw error;
+  }
+  return { ready: false, issue: `${explanation}（${error.message}）` };
 }
 
-function extractPermissionNames(tokenDetails) {
-  const policies = tokenDetails?.result?.policies || [];
-  return policies.flatMap((policy) =>
-    (policy.permission_groups || []).map((group) => group.name)
-  );
+async function checkTunnelManagement(accountId, token) {
+  try {
+    await requestCloudflare(`${tunnelPath(accountId)}?per_page=1`, { token });
+  } catch (error) {
+    return asRefusal(error, "无法读取 Tunnel 列表，请检查 Account ID 和 Token 的 Cloudflare Tunnel 权限");
+  }
+  const ready = await probeTunnelWriteCapability(accountId, token);
+  if (ready) {
+    return { ready };
+  }
+  return ready === false
+    ? { ready, issue: "没有 Cloudflare Tunnel 的编辑权限，不能创建、修改或删除 Tunnel。" }
+    : { ready, issue: "没能确认 Cloudflare Tunnel 的编辑权限，请稍后再测一次。" };
 }
 
+async function checkDnsPublishing(accountId, token) {
+  let zone;
+  try {
+    [zone] = await listZones(accountId, token);
+  } catch (error) {
+    return asRefusal(error, "无法读取域名列表，需要 Zone 的读取权限");
+  }
+  if (!zone) {
+    return { ready: false, issue: "这个 Token 看不到任何域名，请在它的 Zone Resources 里加入要使用的域名。" };
+  }
+  try {
+    await listDnsRecords(zone.id, token, zone.name);
+  } catch (error) {
+    return asRefusal(error, `无法读取 ${zone.name} 的 DNS 记录，需要 DNS 的编辑权限`);
+  }
+  const ready = await probeDnsWriteCapability(zone.id, zone.name, token);
+  if (ready) {
+    return { ready };
+  }
+  return ready === false
+    ? { ready, issue: "没有 DNS 的编辑权限，不能自动创建或更新 CNAME 记录。" }
+    : { ready, issue: "没能确认 DNS 的编辑权限，请稍后再测一次。" };
+}
+
+function describeReadiness(tunnels, dns) {
+  if (tunnels && dns) {
+    return "Tunnel 管理和 DNS 发布都可用。";
+  }
+  if (tunnels) {
+    return dns === null ? "可以管理 Tunnel，但没能确认 DNS 的编辑权限。" : "可以管理 Tunnel，但不能自动发布 DNS 记录。";
+  }
+  return tunnels === null ? "没能确认 Tunnel 的编辑权限，请稍后再测一次。" : "这个 Token 不能管理 Tunnel。";
+}
+
+/** What the token is good for, found out by trying: `ready` is true, false or null (unknown). */
 async function testCloudflareCredentials({ accountId, apiToken }) {
-  const issues = [];
-  const permissions = {
-    readable: false,
-    writable: null,
-    inspectable: false,
-    dnsReady: null,
-    granted: [],
-    required: {
-      tunnel: TUNNEL_REQUIRED_PERMISSION_NAMES,
-      dns: DNS_REQUIRED_PERMISSION_NAMES,
-      optional: OPTIONAL_PERMISSION_NAMES,
-      all: [...TUNNEL_REQUIRED_PERMISSION_NAMES, ...DNS_REQUIRED_PERMISSION_NAMES]
-    },
-    missing: {
-      tunnel: [],
-      dns: [],
-      optional: [],
-      all: []
-    },
-    capabilities: {
-      tunnelRead: false,
-      tunnelWrite: null,
-      zoneRead: false,
-      dnsRead: false,
-      dnsWrite: null
-    }
-  };
-
-  let verifyResult = {};
-  let readableZones = [];
-
-  try {
-    const verification = await verifyApiToken(apiToken);
-    verifyResult = verification.result || {};
-    if (verifyResult.status !== "active") {
-      issues.push(`API Token status is ${verifyResult.status || "unknown"}.`);
-    }
-  } catch (error) {
-    verifyResult = { status: "unknown" };
-    issues.push(
-      `无法执行 Token 自检，将按实际接口能力判断：${error.message}`
-    );
-  }
-
-  try {
-    await requestCloudflare(`/accounts/${accountId}/cfd_tunnel?per_page=1`, {
-      token: apiToken
-    });
-    permissions.readable = true;
-    permissions.capabilities.tunnelRead = true;
-  } catch (error) {
-    issues.push(`无法读取 Tunnel 列表：${error.message}`);
-  }
-
-  try {
-    readableZones = await listZones(accountId, apiToken);
-    permissions.capabilities.zoneRead = true;
-    if (readableZones.length > 0) {
-      await listDnsRecords(readableZones[0].id, apiToken, readableZones[0].name);
-      permissions.capabilities.dnsRead = true;
-    }
-  } catch (error) {
-    issues.push(`无法读取 Zone / DNS 信息：${error.message}`);
-  }
-
-  permissions.capabilities.tunnelWrite = await probeTunnelWriteCapability(accountId, apiToken);
-  if (permissions.capabilities.zoneRead && permissions.capabilities.dnsRead && readableZones.length > 0) {
-    permissions.capabilities.dnsWrite = await probeDnsWriteCapability(
-      readableZones[0].id,
-      readableZones[0].name,
-      apiToken
-    );
-  }
-
-  try {
-    if (!verifyResult.id) {
-      throw new Error("Token 自检没有返回可读取的 Token ID。");
-    }
-    const tokenDetails = await getApiTokenDetails(apiToken, verifyResult.id);
-    permissions.inspectable = true;
-    permissions.granted = extractPermissionNames(tokenDetails);
-    permissions.missing.tunnel = TUNNEL_REQUIRED_PERMISSION_NAMES.filter(
-      (name) => !permissions.granted.includes(name)
-    );
-    permissions.missing.dns = DNS_REQUIRED_PERMISSION_NAMES.filter(
-      (name) => !permissions.granted.includes(name)
-    );
-    permissions.missing.optional = OPTIONAL_PERMISSION_NAMES.filter(
-      (name) => !permissions.granted.includes(name)
-    );
-    permissions.missing.all = [
-      ...permissions.missing.tunnel,
-      ...permissions.missing.dns
-    ];
-    permissions.writable = permissions.capabilities.tunnelWrite;
-    permissions.dnsReady =
-      permissions.capabilities.zoneRead &&
-      permissions.capabilities.dnsRead &&
-      permissions.capabilities.dnsWrite;
-  } catch (error) {
-    permissions.missing.tunnel = null;
-    permissions.missing.dns = null;
-    permissions.missing.optional = OPTIONAL_PERMISSION_NAMES;
-    permissions.missing.all = null;
-    issues.push(
-      `无法读取 Token 详细权限，当前无法展示完整权限名；通常说明缺少或受限于 API Tokens Read：${error.message}`
-    );
-  }
-
-  if (permissions.capabilities.tunnelWrite === false) {
-    issues.push("缺少 Tunnel 写权限，无法通过页面创建、修改或删除 Tunnel。");
-  }
-  if (!permissions.capabilities.zoneRead) {
-    issues.push("缺少 Zone Read 权限，无法检查 hostname 属于哪个域名托管区。");
-  }
-  if (!permissions.capabilities.dnsRead) {
-    issues.push("缺少 DNS Read 权限，无法检查当前 hostname 是否已经发布到 Cloudflare DNS。");
-  }
-  if (permissions.capabilities.dnsWrite === false) {
-    issues.push("缺少 DNS Write 权限，无法自动创建或更新 Tunnel 对应的 CNAME。");
-  }
-  if (permissions.capabilities.tunnelWrite === null) {
-    issues.push("暂时无法确认 Tunnel 写权限，建议稍后重试；如果功能实测正常，可忽略此提示。");
-  }
-  if (
-    permissions.capabilities.zoneRead &&
-    permissions.capabilities.dnsRead &&
-    readableZones.length > 0 &&
-    permissions.capabilities.dnsWrite === null
-  ) {
-    issues.push("暂时无法确认 DNS Write 权限，建议稍后重试；如果自动同步 CNAME 正常，可忽略此提示。");
-  }
-
-  const readyForTunnelManagement =
-    permissions.capabilities.tunnelRead && permissions.capabilities.tunnelWrite === true;
-  const readyForDnsPublish =
-    permissions.capabilities.zoneRead &&
-    permissions.capabilities.dnsRead &&
-    permissions.capabilities.dnsWrite === true;
-  permissions.writable = permissions.capabilities.tunnelWrite;
-  permissions.dnsReady = readyForDnsPublish;
-
-  let message = "Token 检测完成。";
-  if (readyForTunnelManagement && readyForDnsPublish && !permissions.inspectable) {
-    message = "功能实测已具备 Tunnel 管理和 DNS 自动发布能力，但由于缺少或受限于 API Tokens Read，无法展示完整权限名。";
-  } else if (!permissions.inspectable) {
-    message = "Token 可用，但由于缺少或受限于 API Tokens Read，无法展示完整权限名；功能可用性已尽量按真实接口探测。";
-  } else if (!readyForTunnelManagement && !readyForDnsPublish) {
-    message = "Token 当前既不满足 Tunnel 管理，也不满足 DNS 自动发布所需权限。";
-  } else if (!readyForTunnelManagement) {
-    message = "Token 可读取部分配置，但还不满足 Tunnel 管理所需权限。";
-  } else if (!readyForDnsPublish) {
-    message = "Tunnel 管理权限已具备，但 DNS 自动发布相关权限仍不完整。";
-  } else {
-    message = "Tunnel 管理和 DNS 自动发布所需权限都已具备。";
-  }
-
+  const [tunnels, dns, token] = await Promise.all([
+    checkTunnelManagement(accountId, apiToken),
+    checkDnsPublishing(accountId, apiToken),
+    describeApiToken(apiToken)
+  ]);
   return {
-    // "valid" should reflect real functional readiness.
-    // When API Tokens Read is missing, we may not be able to list granted/missing permission names,
-    // but Tunnel/DNS capabilities can still be verified via real API calls.
-    valid: (verifyResult.status === "active" || verifyResult.status === "unknown") && readyForTunnelManagement && readyForDnsPublish,
-    message,
-    tokenId: verifyResult.id || "",
-    tokenStatus: verifyResult.status || "",
-    expiresOn: verifyResult.expires_on || null,
-    notBefore: verifyResult.not_before || null,
-    ready: {
-      tunnelManagement: permissions.capabilities.tunnelWrite === null ? null : readyForTunnelManagement,
-      dnsPublish: permissions.capabilities.dnsWrite === null ? null : readyForDnsPublish
-    },
-    permissions,
-    issues
+    valid: tunnels.ready === true && dns.ready === true,
+    message: describeReadiness(tunnels.ready, dns.ready),
+    ready: { tunnelManagement: tunnels.ready, dnsPublish: dns.ready },
+    issues: [tunnels.issue, dns.issue].filter(Boolean),
+    ...token
   };
 }
 

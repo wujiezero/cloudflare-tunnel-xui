@@ -3,3 +3,20 @@ npm-debug.log
 .DS_Store
 config.json
 .cloudflared
+
+# Not needed in the image; some of it holds tokens of older versions.
+.git
+.claude
+.idea
+.openidea
+.vscode
+.nezha
+.reasonix
+.cloudflared.*
+.cloudflared-*
+.debug-*
+.tmp-cloudflared-*
+**/*.tgz
+# The binary comes from the mounted bin/ directory, or is downloaded there.
+bin/cloudflared*
+dist

@@ -11,7 +11,7 @@
     >
       <span class="tab-icon">
         <el-icon><component :is="item.icon" /></el-icon>
-        <span v-if="item.key === 'tunnels' && runningCount" class="tab-badge mono">{{ runningCount }}</span>
+        <span v-if="item.key === 'settings' && cfState.binary.updateAvailable" class="tab-dot" aria-label="cloudflared 可升级"></span>
       </span>
       <span class="tab-label">{{ item.shortLabel }}</span>
     </router-link>
@@ -19,7 +19,6 @@
 </template>
 
 <script setup>
-import { computed } from "vue";
 import { useRoute } from "vue-router";
 import { useViewport } from "../../composables/useViewport.js";
 import { useCloudflared } from "../../composables/useCloudflared.js";
@@ -28,7 +27,6 @@ import { NAV_ITEMS, isNavActive } from "./navItems.js";
 const route = useRoute();
 const { viewport } = useViewport();
 const { state: cfState } = useCloudflared();
-const runningCount = computed(() => cfState.cloudflared.runningCount || 0);
 
 // Tapping the tab you are already on scrolls back to the top, like iOS.
 function onTabClick(item) {
@@ -79,21 +77,15 @@ function onTabClick(item) {
 }
 .tab:active .tab-icon { transform: scale(0.86); }
 .tab.active .tab-icon { animation: tab-pop 360ms var(--spring); }
-.tab-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.01em; }
-.tab-badge {
+.tab-label { font-size: 11px; font-weight: 600; }
+.tab-dot {
   position: absolute;
-  top: -4px;
-  right: -10px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--radius-pill);
-  background: var(--success);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
+  top: -1px;
+  right: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warning);
   box-shadow: 0 0 0 2px var(--bg);
 }
 

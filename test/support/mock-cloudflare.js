@@ -3,7 +3,9 @@
 // Minimal in-memory stand-in for the Cloudflare v4 API endpoints the panel
 // uses. Point the server at it with CLOUDFLARE_API_BASE_URL. Used by the
 // integration tests and handy for UI work without a real account:
-//   node test/support/mock-cloudflare.js 8799
+//   node test/support/mock-cloudflare.js 8799 [host]
+// fake-cloudflared.js reports its edge connections to /__connectors, so tunnel
+// status and connection counts follow the processes the panel really runs.
 
 const http = require("node:http");
 const crypto = require("node:crypto");
@@ -55,7 +57,9 @@ function createState() {
   const dnsRecords = [
     { id: "r1", type: "CNAME", name: "nas.example.com", content: `${tunnels[0].id}.cfargotunnel.com`, proxied: true, zoneId: zone.id }
   ];
-  return { zone, tunnels, dnsRecords };
+  // Tests may set `intercept({ method, path, body })` to return the status of a
+  // failure to answer with instead of handling the request.
+  return { zone, tunnels, dnsRecords, intercept: null };
 }
 
 function toApiTunnel(t) {
@@ -79,13 +83,36 @@ function createMockCloudflare() {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
-      calls.push({ method: req.method, path: url.pathname, search: url.search });
       const json = body ? JSON.parse(body) : null;
+      const call = { method: req.method, path: url.pathname, search: url.search, body: json };
+      calls.push(call);
       const send = (status, result, extra = {}) => {
         res.writeHead(status, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ success: status < 400, errors: [], messages: [], result, ...extra }));
       };
       const parts = url.pathname.split("/").filter(Boolean);
+
+      const failure = state.intercept?.(call);
+      if (failure) {
+        return send(failure, null, { success: false, errors: [{ code: 10000, message: `mock failure ${failure}` }] });
+      }
+
+      if (parts[0] === "__connectors") {
+        const tunnel = state.tunnels.find((t) => t.id === parts[1]);
+        if (!tunnel) return send(404, null);
+        tunnel.connections = tunnel.connections.filter((c) => c.client_id !== parts[2]);
+        if (req.method === "PUT") {
+          for (let index = 0; index < 4; index += 1) {
+            tunnel.connections.push({
+              id: crypto.randomUUID(), client_id: parts[2], client_version: "2026.3.0",
+              colo_name: `lax0${index}`, is_pending_reconnect: false,
+              origin_ip: "203.0.113.10", opened_at: new Date().toISOString()
+            });
+          }
+        }
+        tunnel.status = tunnel.connections.length ? "healthy" : "down";
+        return send(200, toApiTunnel(tunnel));
+      }
 
       if (url.pathname === "/user/tokens/verify") return send(200, { id: "tok", status: "active" });
       if (parts[0] === "user" && parts[1] === "tokens") {
@@ -114,10 +141,13 @@ function createMockCloudflare() {
         if (!tunnel) return send(404, null, { success: false, errors: [{ code: 1003, message: "Tunnel not found" }] });
         if (parts[4] === "token") return send(200, `token-${tunnel.id}`);
         if (parts[4] === "configurations") {
-          if (req.method === "PUT") tunnel.ingress = (json.config.ingress || []).filter((rule) => rule.hostname);
+          if (req.method === "PUT") {
+            tunnel.ingress = json.config.ingress.slice(0, -1);
+            tunnel.catchAll = json.config.ingress.at(-1);
+          }
           return send(200, {
             version: 2,
-            config: { ingress: [...tunnel.ingress, { service: "http_status:404" }] }
+            config: { ingress: [...tunnel.ingress, tunnel.catchAll || { service: "http_status:404" }] }
           });
         }
         if (req.method === "PATCH") {
@@ -140,7 +170,12 @@ function createMockCloudflare() {
           return send(200, state.dnsRecords.filter((r) => !name || r.name === name));
         }
         if (req.method === "POST") {
-          if (json.name?.startsWith("__probe")) return send(400, null, { success: false });
+          if (state.dnsRecords.some((r) => r.name === json.name)) {
+            return send(400, null, {
+              success: false,
+              errors: [{ code: 81053, message: "An A, AAAA, or CNAME record with that host already exists." }]
+            });
+          }
           const record = { id: crypto.randomUUID(), ...json, zoneId: parts[1] };
           state.dnsRecords.push(record);
           return send(200, record);
@@ -165,7 +200,8 @@ module.exports = { createMockCloudflare };
 
 if (require.main === module) {
   const port = Number(process.argv[2] || 8799);
-  createMockCloudflare().server.listen(port, "127.0.0.1", () => {
-    console.log(`Mock Cloudflare API on http://127.0.0.1:${port}`);
+  const host = process.argv[3] || "127.0.0.1";
+  createMockCloudflare().server.listen(port, host, () => {
+    console.log(`Mock Cloudflare API on http://${host}:${port}`);
   });
 }

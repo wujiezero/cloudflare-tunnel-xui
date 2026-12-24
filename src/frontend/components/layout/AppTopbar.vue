@@ -11,11 +11,11 @@
       <router-link
         to="/dashboard"
         class="runtime-pill"
-        :class="{ live: hasRunning }"
-        :aria-label="hasRunning ? `${cfState.cloudflared.runningCount} 个连接器运行中` : '连接器未运行'"
+        :class="connectorSummary.level"
+        :aria-label="`本机连接器：${connectorSummary.text}`"
       >
-        <span class="status-dot" :class="hasRunning ? 'ok pulse' : 'idle'"></span>
-        <span class="mono">{{ cfState.cloudflared.runningCount }}</span>
+        <span class="status-dot" :class="[connectorSummary.level, { pulse: connectorSummary.level === 'ok' }]"></span>
+        <span class="mono">{{ connectorSummary.connected }}</span>
       </router-link>
 
       <el-dropdown trigger="click" placement="bottom-end" popper-class="topbar-menu" @command="onCommand">
@@ -34,7 +34,7 @@
               <span class="menu-label">{{ opt.label }}</span>
               <el-icon v-if="themeState.mode === opt.value" class="menu-check"><Check /></el-icon>
             </el-dropdown-item>
-            <el-dropdown-item divided command="logout" icon="SwitchButton" class="is-danger">
+            <el-dropdown-item divided command="logout" :icon="SwitchButton" class="is-danger">
               退出登录<span v-if="authState.user" class="menu-user mono">{{ authState.user }}</span>
             </el-dropdown-item>
           </el-dropdown-menu>
@@ -47,19 +47,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { ElMessageBox } from "element-plus";
+import { Check, MoreFilled, SwitchButton } from "@element-plus/icons-vue";
 import { useTheme } from "../../composables/useTheme.js";
 import { useAuth } from "../../composables/useAuth.js";
 import { useCloudflared } from "../../composables/useCloudflared.js";
+import { confirmAction } from "../../composables/useConfirm.js";
 import BrandMark from "../common/BrandMark.vue";
 import { THEME_OPTIONS } from "./navItems.js";
 
 const route = useRoute();
 const { state: themeState, setThemeMode } = useTheme();
 const { state: authState, logout } = useAuth();
-const { state: cfState } = useCloudflared();
+const { connectorSummary } = useCloudflared();
 
-const hasRunning = computed(() => cfState.cloudflared.runningCount > 0);
 const title = computed(() => route.meta?.title || "Tunnel XUI");
 
 // iOS large-title behaviour: once the in-page title scrolls away, the bar
@@ -87,19 +87,13 @@ async function onCommand(command) {
     setThemeMode(command.slice(6));
     return;
   }
-  if (command === "logout") {
-    try {
-      await ElMessageBox.confirm("确定要退出当前账号吗？", "退出登录", {
-        confirmButtonText: "退出",
-        cancelButtonText: "取消",
-        customClass: "panel-confirm",
-        confirmButtonType: "danger"
-      });
-    } catch (_) {
-      return;
-    }
-    await logout().catch(() => null);
-  }
+  const confirmed = await confirmAction({
+    title: "退出登录",
+    message: "确定要退出当前账号吗？正在运行的 Tunnel 不受影响。",
+    confirmText: "退出",
+    danger: true
+  });
+  if (confirmed) await logout().catch(() => null);
 }
 </script>
 
@@ -141,7 +135,8 @@ async function onCommand(command) {
   font-weight: 600;
 }
 .runtime-pill:hover { text-decoration: none; }
-.runtime-pill.live { color: var(--success); background: var(--success-soft); border-color: transparent; }
+.runtime-pill.ok { color: var(--success); background: var(--success-soft); border-color: transparent; }
+.runtime-pill.warn { color: var(--warning); background: var(--warning-soft); border-color: transparent; }
 
 .title-swap-enter-active, .title-swap-leave-active { transition: opacity 160ms ease, transform 160ms ease; }
 .title-swap-enter-from { opacity: 0; transform: translateY(6px); }
@@ -151,9 +146,8 @@ async function onCommand(command) {
 <style>
 .topbar-menu .menu-caption {
   padding: 6px 12px 4px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
   color: var(--text-3);
 }
 .topbar-menu .menu-label { flex: 1; }

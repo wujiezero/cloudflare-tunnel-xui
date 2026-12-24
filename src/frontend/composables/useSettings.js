@@ -61,7 +61,7 @@ export function useSettings() {
       timeout: 60000
     });
     state.configTestData = payload;
-    notify("Token 检测完成");
+    notify(payload.message, payload.valid ? "success" : "warning");
     return payload;
   }
 

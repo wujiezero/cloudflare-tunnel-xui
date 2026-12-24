@@ -8,8 +8,9 @@ node_modules/
 .cloudflared-config.yml
 .tmp-cloudflared-arm64/
 .tmp-cloudflared-amd64/
-cloudflared
+/cloudflared
 bin/cloudflared
+bin/cloudflared.*
 cloudflared-darwin-arm64
 cloudflared-darwin-amd64
 cloudflared-darwin-arm64.tgz
@@ -22,3 +23,6 @@ dist/
 .cloudflared/
 .debug-*.log
 .debug-*.pid
+
+# Local notes for coding assistants, never published
+.claude/

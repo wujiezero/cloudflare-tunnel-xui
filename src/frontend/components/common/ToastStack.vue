@@ -1,35 +1,40 @@
 <template>
-  <div class="toast-stack" aria-live="polite">
-    <transition-group name="toast">
-      <div
-        v-for="t in state.toasts"
-        :key="t.id"
-        class="toast-item"
-        :class="t.kind"
-        role="status"
-        @click="viewport.isTouch && !t.actionLabel && dismissToast(t.id)"
-      >
-        <span class="toast-icon" :class="t.kind">
-          <el-icon v-if="t.kind === 'success'"><Check /></el-icon>
-          <el-icon v-else-if="t.kind === 'danger'"><Close /></el-icon>
-          <template v-else-if="t.kind === 'warning'">!</template>
-          <template v-else>i</template>
-        </span>
-        <span class="toast-text">
-          {{ t.text }}<span v-if="t.repeat > 1" class="toast-repeat mono">×{{ t.repeat }}</span>
-        </span>
-        <button v-if="t.actionLabel" class="toast-action" type="button" @click.stop="handleAction(t)">
-          {{ t.actionLabel }}
-        </button>
-        <button v-if="!viewport.isTouch || t.actionLabel" class="toast-dismiss" type="button" aria-label="关闭" @click.stop="dismissToast(t.id)">
-          <el-icon><Close /></el-icon>
-        </button>
-      </div>
-    </transition-group>
-  </div>
+  <!-- On <body>, because #app is a stacking context of its own: in there the
+       toasts stay below every drawer and dialog, whatever their z-index. -->
+  <Teleport to="body">
+    <div class="toast-stack" aria-live="polite">
+      <transition-group name="toast">
+        <div
+          v-for="t in state.toasts"
+          :key="t.id"
+          class="toast-item"
+          :class="t.kind"
+          role="status"
+          @click="viewport.isTouch && !t.actionLabel && dismissToast(t.id)"
+        >
+          <span class="toast-icon" :class="t.kind">
+            <el-icon v-if="t.kind === 'success'"><Check /></el-icon>
+            <el-icon v-else-if="t.kind === 'danger'"><Close /></el-icon>
+            <template v-else-if="t.kind === 'warning'">!</template>
+            <template v-else>i</template>
+          </span>
+          <span class="toast-text">
+            {{ t.text }}<span v-if="t.repeat > 1" class="toast-repeat mono">×{{ t.repeat }}</span>
+          </span>
+          <button v-if="t.actionLabel" class="toast-action" type="button" @click.stop="handleAction(t)">
+            {{ t.actionLabel }}
+          </button>
+          <button v-if="!viewport.isTouch || t.actionLabel" class="toast-dismiss" type="button" aria-label="关闭" @click.stop="dismissToast(t.id)">
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
+      </transition-group>
+    </div>
+  </Teleport>
 </template>
 
 <script setup>
+import { Check, Close } from "@element-plus/icons-vue";
 import { useToast } from "../../composables/useToast.js";
 import { useViewport } from "../../composables/useViewport.js";
 
@@ -45,14 +50,14 @@ function handleAction(toast) {
 <style scoped>
 .toast-stack {
   position: fixed;
-  bottom: 20px;
-  right: 20px;
-  z-index: 9999;
+  bottom: 24px;
+  left: 50%; /* in the middle, clear of the buttons at the end of dialogs and the editor */
+  z-index: 9999; /* Element's overlays count up from 2000 */
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
   gap: 10px;
-  width: min(380px, calc(100vw - 32px));
+  width: min(400px, calc(100vw - 32px));
+  transform: translateX(-50%);
   pointer-events: none;
 }
 .toast-item {
@@ -102,7 +107,7 @@ function handleAction(toast) {
   border: 1px solid var(--border-strong);
   background: transparent;
   color: var(--accent);
-  font-size: var(--fs-xs);
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -122,7 +127,7 @@ function handleAction(toast) {
 .toast-enter-active { transition: opacity var(--motion-normal) var(--motion-ease), transform var(--motion-slow) var(--spring); }
 .toast-enter-from { opacity: 0; transform: translateY(12px) scale(0.96); }
 .toast-leave-active { transition: opacity var(--motion-fast) ease, transform var(--motion-fast) ease; position: absolute; }
-.toast-leave-to { opacity: 0; transform: translateX(16px); }
+.toast-leave-to { opacity: 0; transform: translateY(8px); }
 .toast-move { transition: transform var(--motion-normal) var(--motion-ease); }
 
 /* Phones: iOS banner style at the top, under the notch / Dynamic Island. */
@@ -130,12 +135,7 @@ function handleAction(toast) {
   .toast-stack {
     top: calc(var(--safe-top) + 8px);
     bottom: auto;
-    left: 50%;
-    right: auto;
     width: min(420px, calc(100vw - 24px));
-    align-items: stretch;
-    transform: translateX(-50%);
-    flex-direction: column;
   }
   .toast-item {
     align-items: center;

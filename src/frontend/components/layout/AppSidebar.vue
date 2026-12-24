@@ -34,11 +34,14 @@
     <router-link to="/dashboard" class="status-widget">
       <div class="status-kicker">本机连接器</div>
       <div class="status-row">
-        <span class="status-dot" :class="hasRunning ? 'ok pulse' : 'idle'"></span>
-        <span class="status-text">{{ hasRunning ? `${cfState.cloudflared.runningCount} 个进程运行中` : "cloudflared 未运行" }}</span>
+        <span class="status-dot" :class="[connectorSummary.level, { pulse: connectorSummary.level === 'ok' }]"></span>
+        <span class="status-text">{{ connectorSummary.text }}</span>
       </div>
-      <div class="status-counts mono">{{ totalTunnels }} 个 Tunnel · {{ onlineTunnels }} 个在线</div>
-      <div v-if="cfState.cloudflared.binaryVersion" class="status-version mono">{{ shortVersion }}</div>
+      <div class="status-counts">{{ totalTunnels }} 个 Tunnel，{{ onlineCount }} 个在线</div>
+    </router-link>
+    <router-link :to="{ path: '/settings', hash: '#cloudflared' }" class="version-link">
+      <span class="mono">cloudflared {{ binaryLabel }}</span>
+      <span v-if="cfState.binary.updateAvailable" class="version-update">可升级</span>
     </router-link>
 
     <div class="sidebar-footer">
@@ -68,11 +71,11 @@
 <script setup>
 import { computed } from "vue";
 import { useRoute } from "vue-router";
-import { useTheme } from "../../composables/useTheme.js";
+import { SwitchButton } from "@element-plus/icons-vue";
 import { useAuth } from "../../composables/useAuth.js";
 import { useCloudflared } from "../../composables/useCloudflared.js";
+import { useTheme } from "../../composables/useTheme.js";
 import { useTunnels } from "../../composables/useTunnels.js";
-import { getTunnelHealth } from "../../utils/formatters.js";
 import BrandMark from "../common/BrandMark.vue";
 import { NAV_ITEMS, THEME_OPTIONS, isNavActive } from "./navItems.js";
 
@@ -81,18 +84,14 @@ const NAV_STEP = 42; // nav item height (40) + gap (2)
 const route = useRoute();
 const { state: themeState, setThemeMode } = useTheme();
 const { state: authState, logout } = useAuth();
-const { state: cfState, runningTunnelIds } = useCloudflared();
-const { state: tunnelsState } = useTunnels();
+const { state: cfState, connectorSummary } = useCloudflared();
+const { state: tunnelsState, onlineCount } = useTunnels();
 
 const activeIndex = computed(() => NAV_ITEMS.findIndex((item) => isNavActive(route, item.to)));
 const totalTunnels = computed(() => tunnelsState.tunnels.length);
-const onlineTunnels = computed(
-  () => tunnelsState.tunnels.filter((t) => getTunnelHealth(t, runningTunnelIds.value).online).length
-);
-const hasRunning = computed(() => cfState.cloudflared.runningCount > 0);
-const shortVersion = computed(() => {
-  const match = /(\d{4}\.\d+\.\d+)/.exec(cfState.cloudflared.binaryVersion || "");
-  return match ? `cloudflared ${match[1]}` : cfState.cloudflared.binaryVersion;
+const binaryLabel = computed(() => {
+  const { version, state } = cfState.binary;
+  return version || { missing: "未安装", broken: "无法运行" }[state] || "…";
 });
 
 async function handleLogout() {
@@ -126,7 +125,7 @@ async function handleLogout() {
 }
 .brand-copy { display: grid; gap: 1px; min-width: 0; }
 .brand-text { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
-.brand-subtitle { font-size: var(--fs-xs); color: var(--text-3); }
+.brand-subtitle { font-size: 12px; color: var(--text-3); }
 
 .sidebar-nav { position: relative; padding: 4px 12px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
 .nav-indicator {
@@ -178,7 +177,7 @@ async function handleLogout() {
 
 .status-widget {
   display: block;
-  margin: 0 16px 14px;
+  margin: 0 16px 10px;
   padding: 13px 14px;
   border-radius: var(--radius-md);
   background: var(--card-2);
@@ -188,18 +187,23 @@ async function handleLogout() {
   transition: border-color var(--motion-fast) var(--motion-ease);
 }
 .status-widget:hover { text-decoration: none; border-color: var(--border-strong); }
-.status-kicker {
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-3);
-  font-weight: 600;
-  margin-bottom: 8px;
-}
+.status-kicker { margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--text-3); }
 .status-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
-.status-text { font-size: 12.5px; color: var(--text); font-weight: 600; }
-.status-counts { font-size: 12px; color: var(--text-2); }
-.status-version { margin-top: 4px; font-size: 11px; color: var(--text-3); }
+.status-text { font-size: 13px; color: var(--text); font-weight: 600; }
+.status-counts { font-size: 12.5px; color: var(--text-2); }
+
+.version-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  margin: 0 16px 14px;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.version-update { padding: 1px 8px; border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning); font-weight: 600; }
 
 .sidebar-footer { flex-shrink: 0; margin: 0 16px 16px; display: grid; gap: 10px; }
 .theme-switch { display: flex; }

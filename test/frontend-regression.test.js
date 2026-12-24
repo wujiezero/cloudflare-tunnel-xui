@@ -100,88 +100,85 @@ test("tunnel list uses skeleton loading instead of a full page loading mask", ()
 });
 
 test("tunnel start and stop actions expose pending motion state", () => {
-  const tunnelList = read("src/frontend/views/TunnelListView.vue");
+  const list = read("src/frontend/views/TunnelListView.vue");
+  const row = read("src/frontend/components/tunnels/TunnelRow.vue");
 
-  assert.match(tunnelList, /actionState\s*=\s*ref/);
-  assert.match(tunnelList, /handleTunnelAction\(t\)/);
-  assert.match(tunnelList, /is-action-running/);
-  assert.match(tunnelList, /tunnel-action-sweep/);
-  assert.match(tunnelList, /prefers-reduced-motion:\s*reduce/);
+  assert.match(list, /:pending="cfState\.pending\[t\.id\]"/);
+  assert.match(row, /:loading="Boolean\(pending\)"/);
+  assert.match(row, /is-action-running/);
+  assert.match(row, /tunnel-action-sweep/);
+  assert.match(row, /prefers-reduced-motion:\s*reduce/);
 });
 
 test("stop actions require explicit confirmation before execution", () => {
-  const tunnelList = read("src/frontend/views/TunnelListView.vue");
-  const runtimeViewer = read("src/frontend/components/monitoring/RuntimeViewer.vue");
-  const dashboard = read("src/frontend/views/DashboardView.vue");
+  const actions = read("src/frontend/composables/useConnectorActions.js");
   const tunnels = read("src/frontend/composables/useTunnels.js");
+  const body = (name) => actions.slice(actions.indexOf(`function ${name}(`)).split("\n}\n")[0];
 
-  assert.match(tunnelList, /ElMessageBox/);
-  assert.match(tunnelList, /confirmAction/);
-  assert.match(tunnelList, /确认停止 Tunnel/);
-  assert.match(tunnelList, /确认批量停止/);
-  assert.match(runtimeViewer, /ElMessageBox/);
-  assert.match(runtimeViewer, /确认停止 Tunnel/);
-  assert.match(dashboard, /确认停止 Tunnel/);
+  for (const [name, title, request] of [
+    ["stopTunnel", "确认停止 Tunnel", 'request(tunnelId, "stop")'],
+    ["stopTunnels", "确认批量停止", 'batchAction("stop"'],
+    ["deleteTunnels", "批量删除 Tunnel", 'batchAction("delete"']
+  ]) {
+    const source = body(name);
+    assert.ok(source.includes(title), `${name} should ask first`);
+    assert.ok(source.indexOf("confirmAction(") < source.indexOf(request), `${name} should ask before it acts`);
+    assert.match(source, /if \(!?confirmed\)/);
+  }
   assert.match(tunnels, /tunnelIds:\s*ids/);
+
+  // Every page goes through these functions instead of calling the API itself.
+  const offenders = listFrontendFiles()
+    .map((file) => path.relative(root, file))
+    .filter((file) => !file.endsWith("useConnectorActions.js") && /\/stop[`"']|batchAction\(/.test(read(file)))
+    .filter((file) => !file.endsWith("useTunnels.js"));
+  assert.deepEqual(offenders, []);
 });
 
-test("runtime dialog footer uses a non-overlapping flex layout", () => {
+test("log and metrics dialog keeps its footer visible while the content scrolls", () => {
   const runtimeViewer = read("src/frontend/components/monitoring/RuntimeViewer.vue");
   const globalCss = read("src/frontend/styles/global.css");
 
-  assert.match(runtimeViewer, /runtime-dialog-footer/);
-  assert.match(runtimeViewer, /runtime-close-button/);
-  assert.match(runtimeViewer, /white-space:\s*nowrap/);
-  assert.match(globalCss, /\.runtime-dialog \.el-dialog__footer\s*\{[^}]*display:\s*flex/s);
+  assert.match(runtimeViewer, /class="[^"]*runtime-dialog/);
+  assert.match(globalCss, /\.runtime-dialog\.el-dialog\s*\{[^}]*display:\s*flex/s);
+  assert.match(globalCss, /\.runtime-dialog \.el-dialog__body\s*\{[^}]*overflow:\s*auto/s);
+  assert.match(globalCss, /\.runtime-dialog \.el-dialog__footer\s*\{[^}]*flex:\s*0 0 auto/s);
 });
 
-test("runtime metrics viewer exposes manual and timed refresh intervals", () => {
-  const runtimeViewer = read("src/frontend/components/monitoring/RuntimeViewer.vue");
+test("logs and metrics offer manual and timed refresh", () => {
+  const refresh = read("src/frontend/composables/useAutoRefresh.js");
+  const control = read("src/frontend/components/common/RefreshControl.vue");
 
-  assert.match(runtimeViewer, /METRICS_REFRESH_OPTIONS/);
-  assert.match(runtimeViewer, /value:\s*0,\s*label:\s*"手动"/);
+  assert.match(refresh, /value:\s*0,\s*label:\s*"手动"/);
   for (const interval of [1000, 3000, 5000, 10000, 30000, 60000]) {
-    assert.match(runtimeViewer, new RegExp(`value:\\s*${interval}`));
+    assert.match(refresh, new RegExp(`value:\\s*${interval}\\b`));
   }
-  assert.match(runtimeViewer, /metricsRefreshTimer/);
-  assert.match(runtimeViewer, /startMetricsRefreshTimer/);
-  assert.match(runtimeViewer, /clearMetricsRefreshTimer/);
-  assert.match(runtimeViewer, /runtime-refresh-select/);
+  assert.match(refresh, /onBeforeUnmount|onScopeDispose/); // no timer outlives its panel
+  assert.match(control, /REFRESH_INTERVALS/);
+  for (const panel of ["ConnectorLogs", "ConnectorMetrics"]) {
+    const source = read(`src/frontend/components/monitoring/${panel}.vue`);
+    assert.match(source, /useAutoRefresh\(/);
+    assert.match(source, /<RefreshControl v-model="interval"/);
+  }
 });
 
-test("runtime log viewer supports timed refresh and pausable auto scroll", () => {
-  const runtimeViewer = read("src/frontend/components/monitoring/RuntimeViewer.vue");
-  const cloudflared = read("src/cloudflared-manager.js");
-  const formatters = read("src/frontend/utils/formatters.js");
+test("log viewer follows new lines until the user scrolls up", () => {
+  const viewer = read("src/frontend/components/monitoring/ConnectorLogs.vue");
+  const manager = read("src/cloudflared-manager.js");
 
-  assert.match(runtimeViewer, /LOG_REFRESH_OPTIONS/);
-  assert.match(runtimeViewer, /value:\s*0,\s*label:\s*"手动"/);
-  for (const interval of [1000, 3000, 5000, 10000, 30000, 60000]) {
-    assert.match(runtimeViewer, new RegExp(`value:\\s*${interval}`));
-  }
-  assert.match(runtimeViewer, /logRefreshTimer/);
-  assert.match(runtimeViewer, /logAutoScroll/);
-  assert.match(runtimeViewer, /scrollLogToBottom/);
-  assert.match(runtimeViewer, /runtime-log-autoscroll/);
-  assert.match(cloudflared, /maxLines\s*=\s*1000/);
-  assert.match(cloudflared, /maxBytes\s*=\s*512\s*\*\s*1024/);
-  assert.match(formatters, /mergeLineSnapshots\(prev,\s*next,\s*maxLines\s*=\s*1000\)/);
-  assert.doesNotMatch(formatters, /return\s+next\.slice\(overlapStart\)/);
+  assert.match(viewer, /@scroll\.passive="onScroll"/);
+  assert.match(viewer, /if \(following\.value\) scrollToEnd\(\)/);
+  assert.match(viewer, /:aria-pressed="following"/);
+  assert.match(manager, /maxLines\s*=\s*1000/);
+  assert.match(manager, /maxBytes\s*=\s*512\s*\*\s*1024/);
 });
 
-test("metrics parser supports current and legacy cloudflared metric names", () => {
-  const formatters = read("src/frontend/utils/formatters.js");
-  const chart = read("src/frontend/components/monitoring/MetricsChart.vue");
-
-  assert.match(formatters, /cloudflared_tunnel_active_connections/);
-  assert.match(formatters, /cloudflared_tunnel_requests/);
-  assert.match(formatters, /cloudflared_tunnel_request_errors/);
-  assert.match(formatters, /cloudflared_tunnel_total_bytes/);
-  assert.match(formatters, /cloudflared_tunnel_received_bytes/);
-  assert.match(formatters, /process_start_time_seconds/);
-  assert.doesNotMatch(formatters, /activeConnections:\s*metrics\.activeConnections\s*\|\|/);
-  assert.match(chart, /parseMetricNumber/);
-  assert.match(chart, /KB:\s*1024/);
+test("live updates start with the sign-in itself, not with an event of the login form", () => {
+  // The form is gone by the time login() returns, and Vue drops what a removed
+  // component emits: the status stood still until the page was reloaded.
+  assert.match(read("src/frontend/App.vue"), /useLiveUpdates\(authenticated\)/);
+  assert.doesNotMatch(read("src/frontend/views/LoginView.vue"), /defineEmits|emit\(/);
+  assert.match(read("src/frontend/composables/useLiveUpdates.js"), /watch\(active,/);
 });
 
 test("initial dashboard hydration does not trigger the global content overlay", () => {
@@ -335,14 +332,6 @@ test("dashboard tunnel loading handles missing Cloudflare credentials", () => {
   assert.match(tunnels, /state\.configured\s*=\s*payload\.configured\s*!==\s*false/);
 });
 
-test("Cloudflare credential test can fall back to real API capability checks", () => {
-  const cloudflare = read("src/cloudflare-service.js");
-
-  assert.match(cloudflare, /无法执行 Token 自检，将按实际接口能力判断/);
-  assert.match(cloudflare, /verifyResult\s*=\s*\{\s*status:\s*"unknown"\s*\}/);
-  assert.match(cloudflare, /verifyResult\.status\s*===\s*"unknown"/);
-});
-
 test("Docker build context excludes local secrets and runtime state", () => {
   const dockerignore = read(".dockerignore");
 
@@ -373,10 +362,15 @@ test("hover-only effects are guarded so they do not stick after a tap", () => {
 });
 
 test("text fields for hostnames and services disable iOS auto-capitalisation", () => {
-  const drawer = read("src/frontend/components/tunnels/TunnelEditorDrawer.vue");
+  const row = read("src/frontend/components/tunnels/MappingRow.vue");
   const login = read("src/frontend/views/LoginView.vue");
+  const fields = row.match(/<input\s[^>]*class="bare-input mono"[\s\S]*?\/>/g);
 
-  assert.match(drawer, /placeholder="sub\.example\.com"[\s\S]*?autocapitalize="off"/);
+  assert.equal(fields.length, 3); // hostname, service, path
+  for (const field of fields) {
+    assert.match(field, /autocapitalize="off"/);
+    assert.match(field, /autocorrect="off"/);
+  }
   assert.match(login, /autocomplete="username"/);
   assert.match(login, /autocomplete="current-password"/);
 });
@@ -386,4 +380,34 @@ test("api helper keeps the CSRF header when callers pass extra headers", () => {
 
   assert.match(apiSource, /headers: extraHeaders, \.\.\.fetchOptions/);
   assert.doesNotMatch(apiSource, /credentials: "same-origin",\s*\.\.\.options/);
+});
+
+test("every component a template uses is registered or imported", () => {
+  const { compileScript, parse } = require("@vue/compiler-sfc");
+  const elementPlus = read("src/frontend/elementPlus.js");
+  const kebab = (name) => name.replace(/\B[A-Z]/g, (letter) => `-${letter}`).toLowerCase();
+  const registered = new Set(
+    [.../const components = \[([^\]]*)\]/.exec(elementPlus)[1].matchAll(/El\w+/g)].map(([name]) => kebab(name))
+  );
+  const imported = [...elementPlus.matchAll(/components\/([\w-]+)\/style\/css/g)].map((match) => `el-${match[1]}`);
+
+  assert.ok(registered.size > 0);
+  assert.deepEqual([...registered].filter((name) => !imported.includes(name)), [], "components without their styles");
+
+  const missing = [];
+  for (const file of listFrontendFiles().filter((name) => name.endsWith(".vue"))) {
+    const { descriptor, errors } = parse(fs.readFileSync(file, "utf8"), { filename: file });
+    assert.deepEqual(errors, []);
+    const { content } = compileScript(descriptor, { id: "test", inlineTemplate: true });
+    for (const [, name] of content.matchAll(/_resolveComponent\("([^"]+)"\)/g)) {
+      if (!registered.has(name) && !["router-link", "router-view"].includes(name)) {
+        missing.push(`${path.relative(root, file)}: ${name}`);
+      }
+    }
+    // Icons are no longer registered by name, so `:icon="Name"` only works with an import.
+    for (const [, name] of content.matchAll(/_resolveDynamicComponent\("([^"]+)"\)/g)) {
+      missing.push(`${path.relative(root, file)}: ${name}`);
+    }
+  }
+  assert.deepEqual(missing, []);
 });

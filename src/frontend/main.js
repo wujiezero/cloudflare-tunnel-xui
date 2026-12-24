@@ -1,4 +1,5 @@
-const dbg = window.__dbg || function () {};
+// Small on purpose and without static imports: whatever goes wrong while the
+// real app is loaded or mounted, this file is there to say so.
 
 function renderFatalError(error) {
   const appRoot = document.getElementById("app");
@@ -25,55 +26,10 @@ function renderFatalError(error) {
 }
 
 async function bootstrap() {
-  dbg("1. main.js module executing");
-
   try {
-    const vue = await import("vue");
-    dbg("2. Vue loaded");
-
-    const ElementPlus = (await import("element-plus")).default;
-    const ElementPlusIconsVue = await import("@element-plus/icons-vue");
-    dbg("3. ElementPlus loaded");
-
-    await import("element-plus/dist/index.css");
-    await import("./styles/global.css");
-    dbg("4. CSS loaded");
-
-    const App = (await import("./App.vue")).default;
-    dbg("5. App.vue loaded");
-
-    const router = (await import("./router/index.js")).default;
-    dbg("6. Router loaded");
-
-    const app = vue.createApp(App);
-
-    const { useToast } = await import("./composables/useToast.js");
-    let mounted = false;
-    // Before mount an error means a blank page, so show the fatal screen.
-    // After mount a failing click handler must not wipe the whole UI.
-    app.config.errorHandler = function (err, instance, info) {
-      console.error("[Vue error]", info, err);
-      if (!mounted) {
-        renderFatalError(new Error(`${err?.message || err} | ${info}`));
-        return;
-      }
-      useToast().pushToast(`页面出现错误：${err?.message || err}`, "danger");
-    };
-
-    dbg("7. Installing plugins...");
-    app.use(ElementPlus);
-    app.use(router);
-
-    for (const [name, component] of Object.entries(ElementPlusIconsVue)) {
-      app.component(name, component);
-    }
-    dbg("8. Mounting to #app...");
-
-    app.mount("#app");
-    mounted = true;
+    const { mountApp } = await import("./app.js");
+    mountApp("#app");
     document.getElementById("boot-status")?.remove();
-    dbg("9. Mount OK! App should be visible now.");
-    console.log("[XUI] Vue app mounted successfully");
   } catch (error) {
     console.error("[XUI] Fatal:", error);
     renderFatalError(error);

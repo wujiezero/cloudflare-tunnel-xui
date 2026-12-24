@@ -1,9 +1,5 @@
-将 `cloudflared` 可执行文件放到本目录，文件名固定为 `cloudflared`。
+这里存放 `cloudflared` 可执行文件，文件名固定为 `cloudflared`。
 
-建议：
+不需要手动准备：文件缺失或无法运行时，面板启动后会自动从 Cloudflare 官方下载，之后可以在「Cloudflare 配置」页升级。升级前的版本保留为 `cloudflared.previous`。
 
-1. Linux / Docker 环境放 Linux 版本二进制。
-2. macOS 本地运行放 macOS 版本二进制。
-3. 放入后执行 `chmod +x ./bin/cloudflared`。
-
-应用启动时会自动检测版本；若 `config.json` 中已配置 `cloudflared.runToken`，服务启动后也会尝试自动拉起该进程。
+想自己放置时，请使用与运行环境一致的版本（Docker 里需要 Linux 版），并执行 `chmod +x ./bin/cloudflared`。

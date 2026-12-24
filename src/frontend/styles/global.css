@@ -41,11 +41,11 @@
 
   /* Text */
   --text:   #111827;
-  --text-2: #5b6472;
-  --text-3: #8b93a1;
+  --text-2: #4b5565;
+  --text-3: #667081;   /* still 4.5:1 on every surface */
 
   /* Accent (single "blue" family — no user-facing accent picker) */
-  --accent:      oklch(55% 0.17 235);
+  --accent:      oklch(49.5% 0.16 235); /* 4.5:1 as text on --accent-soft, too */
   --accent-2:    oklch(47% 0.18 235);
   --accent-soft: oklch(55% 0.17 235 / 0.1);
   --accent-ring: oklch(55% 0.17 235 / 0.38);
@@ -59,6 +59,11 @@
   --danger-soft:  oklch(52% 0.19 25 / 0.10);
   --info:      var(--accent);
   --info-soft: var(--accent-soft);
+
+  /* Fills that carry white text */
+  --accent-solid:       oklch(54% 0.17 235);
+  --accent-solid-hover: var(--accent-2);
+  --success-solid:      var(--success);
 
   /* Spacing scale (4pt) */
   --space-1: 4px;
@@ -78,7 +83,6 @@
   --radius-sheet: 20px;
   --radius-pill: 999px;
   --surface-radius:    var(--radius-lg);
-  --surface-radius-sm: var(--radius-md);
 
   /* Type scale */
   --fs-xs:   11px;
@@ -117,11 +121,11 @@
 
   /* Element Plus alignment — accent everywhere */
   --el-color-primary: var(--accent);
-  --el-color-primary-light-3: #5b93ff;
-  --el-color-primary-light-5: #8db4ff;
-  --el-color-primary-light-7: #b9d2ff;
-  --el-color-primary-light-8: #d3e2ff;
-  --el-color-primary-light-9: #e9f1ff;
+  --el-color-primary-light-3: color-mix(in srgb, var(--accent) 70%, var(--card));
+  --el-color-primary-light-5: color-mix(in srgb, var(--accent) 50%, var(--card));
+  --el-color-primary-light-7: color-mix(in srgb, var(--accent) 30%, var(--card));
+  --el-color-primary-light-8: color-mix(in srgb, var(--accent) 20%, var(--card));
+  --el-color-primary-light-9: color-mix(in srgb, var(--accent) 10%, var(--card));
   --el-color-primary-dark-2: var(--accent-2);
   --el-color-success: var(--success);
   --el-color-warning: var(--warning);
@@ -163,8 +167,8 @@
   --hairline:      rgba(255, 255, 255, 0.10);
 
   --text:   #eef1f5;
-  --text-2: #98a2b3;
-  --text-3: #5b6472;
+  --text-2: #a3adbd;
+  --text-3: #7f8a9b;
 
   --accent:      oklch(70% 0.15 235);
   --accent-2:    oklch(60% 0.17 235);
@@ -178,15 +182,14 @@
   --danger:       oklch(69% 0.19 25);
   --danger-soft:  oklch(69% 0.19 25 / 0.14);
 
+  --accent-solid:       oklch(55% 0.15 240);
+  --accent-solid-hover: oklch(50% 0.15 240);
+  --success-solid:      oklch(50% 0.13 152);
+
   /* Flat cards get no ambient shadow in dark mode — separation comes
      from the border only, matching the source design. */
   --shadow-card: none;
 
-  --el-color-primary-light-3: #3f7ae0;
-  --el-color-primary-light-5: #335f9f;
-  --el-color-primary-light-7: #2a4a78;
-  --el-color-primary-light-8: #233c60;
-  --el-color-primary-light-9: rgba(77, 143, 255, 0.12);
   --el-border-color: var(--border-strong);
 }
 
@@ -247,7 +250,7 @@ a { color: var(--accent); text-decoration: none; }
    devices therefore get 16px text in every editable control. */
 @media (pointer: coarse) {
   input, textarea, select,
-  .el-input__inner, .el-textarea__inner, .el-select__selected-item {
+  .el-input__inner, .el-textarea__inner {
     font-size: 16px !important;
   }
 }
@@ -308,7 +311,6 @@ a { color: var(--accent); text-decoration: none; }
 }
 
 .mono { font-family: var(--font-mono); }
-.tabular { font-variant-numeric: tabular-nums; }
 
 /* Icon-only touch button used across views */
 .icon-button {
@@ -329,8 +331,12 @@ a { color: var(--accent); text-decoration: none; }
 .icon-button.borderless { border-color: transparent; }
 .icon-button:active { transform: scale(0.92); }
 .icon-button:disabled { opacity: 0.45; cursor: not-allowed; }
+.icon-button.active { border-color: var(--accent-ring); background: var(--accent-soft); color: var(--accent); }
+.icon-button.danger { color: var(--danger); }
+.icon-button.spinning .el-icon { animation: spin 0.9s linear infinite; }
 @media (hover: hover) {
   .icon-button:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+  .icon-button.danger:not(:disabled):hover { border-color: var(--danger); color: var(--danger); }
 }
 @media (pointer: coarse) {
   .icon-button { width: 40px; height: 40px; font-size: 18px; }
@@ -347,7 +353,7 @@ a { color: var(--accent); text-decoration: none; }
   border: none;
   box-shadow: 0 0 0 1px var(--border) inset;
   background-color: var(--input-bg);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b93a1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237f8a9b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 11px center;
   color: var(--text);
@@ -392,9 +398,116 @@ a { color: var(--accent); text-decoration: none; }
 }
 .segmented-btn.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(16, 24, 40, 0.12); }
 [data-theme="dark"] .segmented-btn.active { background: var(--border-strong); }
-.segmented-count { font-size: 11px; font-weight: 600; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.segmented-count { font-size: 12px; font-weight: 600; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.segmented-btn.active .segmented-count { color: var(--text-2); }
 @media (pointer: coarse) {
   .segmented-btn { min-height: 32px; }
+}
+
+/* Link-like button inside text */
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .text-button:hover { text-decoration: underline; }
+}
+
+/* Hostname of a route */
+.domain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 260px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--card-2);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.domain-chip .el-icon { flex-shrink: 0; font-size: 11px; color: var(--text-3); }
+.domain-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+button.domain-chip { flex-shrink: 0; cursor: pointer; }
+button.domain-chip.more { background: transparent; color: var(--accent); }
+@media (hover: hover) {
+  button.domain-chip:hover { border-color: var(--accent); color: var(--accent); }
+}
+
+/* Card with an icon, a title and a form or facts below (settings) */
+.panel-card { padding: 22px 24px 24px; }
+.panel-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.panel-head .section-title { flex: 1; min-width: 0; }
+.panel-icon {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 17px;
+}
+.panel-desc { margin: 0 0 18px; font-size: 13px; color: var(--text-2); line-height: var(--lh-base); }
+.form-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin-top: 4px; }
+.form-actions .el-button { margin: 0; }
+@media (max-width: 760px) {
+  .panel-card { padding: 18px 16px; border-radius: 16px; }
+  .form-actions .el-button { flex: 1; }
+}
+
+/* A remark about what is above or below it */
+.panel-note {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card-2);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.panel-note.ok   { background: var(--success-soft); }
+.panel-note.warn { background: var(--warning-soft); }
+.panel-note.err  { background: var(--danger-soft); }
+
+/* cloudflared output: dark in both themes, like a terminal */
+.log-surface {
+  position: relative;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: #05070a;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+/* Row above a log or chart: what is shown on the left, controls on the right */
+.viewer-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  flex-wrap: wrap;
+}
+.viewer-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .viewer-controls .segmented, .viewer-actions { width: 100%; }
+  .viewer-actions .native-select { flex: 1 1 45%; } /* the buttons follow on their own row */
 }
 
 /* ─────────────────────────────────────────────
@@ -402,6 +515,8 @@ a { color: var(--accent); text-decoration: none; }
    ───────────────────────────────────────────── */
 .page-shell {
   display: grid;
+  /* Not `auto`: a long line that does not wrap would push the page wider than the phone. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
   min-width: 0;
   animation: page-enter var(--motion-slow) var(--motion-ease) both;
@@ -448,13 +563,6 @@ a { color: var(--accent); text-decoration: none; }
 }
 .section-title .el-icon { color: var(--text-2); font-size: 1.1em; }
 
-.kicker {
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
 
 /* iOS large-title pattern: on phones the page title is big and the
    kicker/subtitle get out of the way. */
@@ -554,13 +662,15 @@ a { color: var(--accent); text-decoration: none; }
    ───────────────────────────────────────────── */
 
 /* Touch devices get HIG-sized controls everywhere. */
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 767px) {
   :root {
     --el-component-size: 40px;
-    --el-component-size-small: 32px;
+    --el-component-size-small: 36px;
     --el-component-size-large: 46px;
   }
-  .el-button--small { padding: 8px 12px; }
+  /* Element gives buttons fixed heights instead of these variables. */
+  .el-button { height: var(--el-component-size); }
+  .el-button--small { height: var(--el-component-size-small); padding: 8px 12px; }
 }
 
 /* Buttons */
@@ -576,11 +686,27 @@ a { color: var(--accent); text-decoration: none; }
 }
 .el-button:not(.is-text):not(.is-link):not(.is-disabled):active { transform: scale(0.97); }
 
-.el-button--primary {
-  background: var(--accent);
+.el-button--primary:not(.is-plain),
+.el-button--primary:not(.is-plain):focus {
+  background: var(--accent-solid);
   border-color: transparent;
 }
-.el-button--primary:focus { background: var(--accent); border-color: transparent; }
+.el-button--primary.is-disabled,
+.el-button--primary.is-disabled:hover { background: var(--accent-solid); color: #fff; opacity: 0.45; }
+
+/* Tinted buttons. Element derives their colors from its own light palette,
+   which turns them into white pills on the dark theme. */
+.el-button--primary { --tone: var(--accent);  --tone-soft: var(--accent-soft); }
+.el-button--success { --tone: var(--success); --tone-soft: var(--success-soft); }
+.el-button--warning { --tone: var(--warning); --tone-soft: var(--warning-soft); }
+.el-button--danger  { --tone: var(--danger);  --tone-soft: var(--danger-soft); }
+.el-button.is-plain:not(.el-button--info),
+.el-button.is-plain:not(.el-button--info):focus {
+  background: var(--tone-soft);
+  border-color: color-mix(in srgb, var(--tone) 32%, transparent);
+  color: var(--tone);
+}
+.el-button.is-plain.is-disabled { opacity: 0.55; }
 
 /* Untyped buttons. Note: Element's `el-button--default` is the *size*
    modifier, not a type, so it must not be used to target neutral buttons. */
@@ -593,7 +719,12 @@ a { color: var(--accent); text-decoration: none; }
 .el-button--danger.is-text { color: var(--danger); }
 
 @media (hover: hover) {
-  .el-button--primary:hover { background: var(--accent-2); border-color: transparent; }
+  .el-button--primary:not(.is-plain):not(.is-disabled):hover { background: var(--accent-solid-hover); border-color: transparent; }
+  .el-button.is-plain:not(.el-button--info):not(.is-disabled):hover {
+    background: color-mix(in srgb, var(--tone) 18%, transparent);
+    border-color: var(--tone);
+    color: var(--tone);
+  }
   .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.el-button--info):not(.is-text):not(.is-link):not(.is-disabled):hover {
     border-color: var(--accent);
     color: var(--accent);
@@ -609,24 +740,21 @@ a { color: var(--accent); text-decoration: none; }
     color: var(--text);
     background: transparent;
   }
-  .el-button--primary:hover { background: var(--accent); }
+  .el-button--primary:not(.is-plain):hover { background: var(--accent-solid); }
 }
 
-/* Inputs / textareas / selects */
+/* Inputs / textareas */
 .el-input__wrapper,
-.el-textarea__inner,
-.el-select__wrapper {
+.el-textarea__inner {
   border-radius: var(--radius-sm) !important;
   background: var(--input-bg) !important;
   box-shadow: 0 0 0 1px var(--border) inset !important;
   transition: box-shadow var(--motion-fast) var(--motion-ease) !important;
 }
 .el-input__wrapper:hover,
-.el-textarea__inner:hover,
-.el-select__wrapper:hover { box-shadow: 0 0 0 1px var(--border-strong) inset !important; }
+.el-textarea__inner:hover { box-shadow: 0 0 0 1px var(--border-strong) inset !important; }
 .el-input__wrapper.is-focus,
-.el-textarea__inner:focus,
-.el-select__wrapper.is-focused {
+.el-textarea__inner:focus {
   box-shadow: 0 0 0 1px var(--accent) inset, 0 0 0 4px var(--accent-soft) !important;
 }
 .el-input__inner,
@@ -635,8 +763,6 @@ a { color: var(--accent); text-decoration: none; }
 .el-textarea__inner::placeholder { color: var(--text-3) !important; }
 /* Element's search inputs get the native iOS clear button — hide it, el-input has its own. */
 input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
-
-.el-form-item__label { color: var(--text-2); font-weight: 600; }
 
 /* Tags — pill, soft tints */
 .el-tag {
@@ -650,9 +776,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .el-tag--info    { background: var(--card-2);       color: var(--text-2); border-color: transparent; }
 .el-tag--primary { background: var(--accent-soft);  color: var(--accent); border-color: transparent; }
 
-.el-divider { border-color: var(--border); }
-.el-empty__description { color: var(--text-2); }
-.el-checkbox__inner, .el-radio__inner { border-color: var(--border-strong); }
+.el-checkbox__inner { border-color: var(--border-strong); }
 
 /* Dropdown menus */
 .el-dropdown-menu { padding: 6px; }
@@ -683,20 +807,13 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .panel-dialog .el-dialog__headerbtn:hover .el-dialog__close { color: var(--accent); }
 
 .runtime-dialog.el-dialog {
-  margin: 0 auto !important;
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 48px);
   max-height: calc(100dvh - 48px);
 }
 .runtime-dialog .el-dialog__body { overflow: auto; flex: 1; min-height: 0; }
-.runtime-dialog .el-dialog__footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  flex: 0 0 auto;
-}
+.runtime-dialog .el-dialog__footer { flex: 0 0 auto; }
 
 @media (max-width: 640px) {
   /* Every dialog becomes an iOS-style sheet anchored to the bottom. */
@@ -751,6 +868,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 
 /* Confirm dialogs (ElMessageBox) — iOS alert proportions on phones */
 .panel-confirm.el-message-box {
+  width: 440px;
   max-width: calc(100vw - 48px);
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
@@ -766,7 +884,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .panel-confirm.el-message-box--center .el-message-box__status { display: none; }
 @media (max-width: 640px) {
   .panel-confirm.el-message-box { width: 300px; text-align: center; }
-  .panel-confirm .el-message-box__header { justify-content: center; }
+  .panel-confirm .el-message-box__header { justify-content: center; padding-right: 0; }
   .panel-confirm .el-message-box__headerbtn { display: none; }
   .panel-confirm .el-message-box__container { justify-content: center; }
   .panel-confirm .el-message-box__status { display: none; }
@@ -789,17 +907,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 }
 
 /* ─────────────────────────────────────────────
-   11. Loading overlay (Element)
-   ───────────────────────────────────────────── */
-.el-loading-mask {
-  border-radius: inherit;
-  background-color: var(--overlay);
-}
-.el-loading-spinner .path { stroke: var(--accent); }
-.el-loading-spinner .el-loading-text { color: var(--text); font-weight: 600; }
-
-/* ─────────────────────────────────────────────
-   12. Accessibility / motion
+   11. Accessibility / motion
    ───────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

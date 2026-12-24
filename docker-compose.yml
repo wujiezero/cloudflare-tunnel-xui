@@ -7,6 +7,10 @@ services:
       no_cache: true
     # image: cloudflare-tunnel-xui:latest
     restart: unless-stopped
+    # Reaps cloudflared processes that outlive whoever started them.
+    init: true
+    # Connectors get time to finish running requests before Docker kills them.
+    stop_grace_period: 20s
     network_mode: host
     environment:
       HOST: 0.0.0.0

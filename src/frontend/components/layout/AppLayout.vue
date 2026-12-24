@@ -15,16 +15,33 @@
       </main>
     </div>
     <AppTabbar v-if="viewport.isMobile" />
+    <RuntimeViewer />
+    <StartFailureDialog />
   </div>
 </template>
 
 <script setup>
-import AppSidebar from "./AppSidebar.vue";
-import AppTopbar from "./AppTopbar.vue";
-import AppTabbar from "./AppTabbar.vue";
+import { watch } from "vue";
+import { useRoute } from "vue-router";
+import { useConnectorActions } from "../../composables/useConnectorActions.js";
+import { useRuntimeViewer } from "../../composables/useRuntimeViewer.js";
 import { useViewport } from "../../composables/useViewport.js";
+import StartFailureDialog from "../connectors/StartFailureDialog.vue";
+import RuntimeViewer from "../monitoring/RuntimeViewer.vue";
+import AppSidebar from "./AppSidebar.vue";
+import AppTabbar from "./AppTabbar.vue";
+import AppTopbar from "./AppTopbar.vue";
 
+const route = useRoute();
 const { viewport } = useViewport();
+const { viewer } = useRuntimeViewer();
+const { failure } = useConnectorActions();
+
+// These dialogs belong to no page, so a Back that leaves the page has to close them.
+watch(() => route.fullPath, () => {
+  viewer.open = false;
+  failure.open = false;
+});
 </script>
 
 <style scoped>

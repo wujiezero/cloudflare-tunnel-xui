@@ -55,7 +55,7 @@
       </form>
       <div class="login-features">
         <span><el-icon><Lock /></el-icon>加密凭据存储</span>
-        <span><el-icon><Connection /></el-icon>一键隧道管理</span>
+        <span><el-icon><Connection /></el-icon>一键启停 Tunnel</span>
         <span><el-icon><TrendCharts /></el-icon>实时状态监控</span>
       </div>
     </div>
@@ -68,7 +68,6 @@ import { User, Lock, Connection, TrendCharts, WarningFilled } from "@element-plu
 import { useAuth } from "../composables/useAuth.js";
 import BrandMark from "../components/common/BrandMark.vue";
 
-const emit = defineEmits(["login-success"]);
 const { state: authState, login } = useAuth();
 
 const loading = ref(false);
@@ -83,8 +82,7 @@ async function handleLogin() {
   loading.value = true;
   errorMessage.value = "";
   try {
-    const payload = await login();
-    emit("login-success", payload);
+    await login();
   } catch (error) {
     // Inline error instead of a toast: it stays next to the field while the
     // user retries, and is announced by screen readers.
@@ -144,7 +142,7 @@ h1 { text-align: center; margin: 0 0 4px; font-size: 20px; font-weight: 700; let
   margin-top: var(--space-6);
   padding-top: var(--space-5);
   border-top: 1px solid var(--border);
-  font-size: var(--fs-xs);
+  font-size: 12px;
   color: var(--text-2);
   flex-wrap: wrap;
 }

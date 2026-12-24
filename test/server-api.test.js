@@ -4,113 +4,20 @@
 // the Cloudflare API, with a throwaway config and a fake cloudflared binary.
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { spawn } = require("node:child_process");
 const { test, before, after } = require("node:test");
-const { createMockCloudflare } = require("./support/mock-cloudflare");
+const { startPanel } = require("./support/panel-server");
 
-const root = path.resolve(__dirname, "..");
+let panel;
 let mock;
-let serverProcess;
-let baseUrl;
-let workDir;
-
-function freePort() {
-  return new Promise((resolve) => {
-    const srv = require("node:net").createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-class Client {
-  constructor() {
-    this.cookie = "";
-    this.csrf = "";
-  }
-
-  async request(method, urlPath, body, headers = {}) {
-    const response = await fetch(`${baseUrl}${urlPath}`, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        Origin: baseUrl,
-        ...(this.cookie ? { Cookie: this.cookie } : {}),
-        ...(method !== "GET" && this.csrf ? { "X-CSRF-Token": this.csrf } : {}),
-        ...headers
-      },
-      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body)
-    });
-    const setCookie = response.headers.get("set-cookie");
-    if (setCookie) this.cookie = setCookie.split(";")[0];
-    const csrf = response.headers.get("x-csrf-token");
-    if (csrf) this.csrf = csrf;
-    const type = response.headers.get("content-type") || "";
-    const data = type.includes("json") ? await response.json() : await response.text();
-    return { status: response.status, data, headers: response.headers };
-  }
-
-  async login() {
-    await this.request("GET", "/api/auth/me");
-    const res = await this.request("POST", "/api/auth/login", { username: "admin", password: "ChangeMe123!" });
-    assert.equal(res.status, 200, JSON.stringify(res.data));
-    return this;
-  }
-}
+let Client;
 
 before(async () => {
-  mock = createMockCloudflare();
-  await new Promise((resolve) => mock.server.listen(0, "127.0.0.1", resolve));
-  const mockUrl = `http://127.0.0.1:${mock.server.address().port}`;
-
-  workDir = fs.mkdtempSync(path.join(os.tmpdir(), "xui-api-test-"));
-  const fakeBinary = path.join(workDir, "cloudflared");
-  fs.writeFileSync(fakeBinary, "#!/bin/sh\necho 'cloudflared version 2026.1.0 (built 2026-01-01)'\n", { mode: 0o755 });
-
-  const config = JSON.parse(fs.readFileSync(path.join(root, "config.example.json"), "utf8"));
-  config.cloudflare.encryptedAccountId = "acc123";
-  config.cloudflare.encryptedApiToken = "tok-abc";
-  config.cloudflared.autoStart = false;
-  config.cloudflared.binaryPath = fakeBinary;
-  fs.writeFileSync(path.join(workDir, "config.json"), JSON.stringify(config, null, 2));
-
-  const port = await freePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  serverProcess = spawn(process.execPath, [path.join(root, "src/server.js")], {
-    cwd: workDir,
-    env: {
-      ...process.env,
-      HOST: "127.0.0.1",
-      PORT: String(port),
-      CONFIG_PATH: path.join(workDir, "config.json"),
-      CLOUDFLARE_API_BASE_URL: mockUrl
-    },
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  let output = "";
-  serverProcess.stdout.on("data", (chunk) => { output += chunk; });
-  serverProcess.stderr.on("data", (chunk) => { output += chunk; });
-
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${baseUrl}/api/auth/me`);
-      if (res.ok) return;
-    } catch (_) { /* not up yet */ }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-  throw new Error(`server did not start:\n${output}`);
+  // Reports a version but does not run: these tests start no connectors.
+  panel = await startPanel({ binary: "#!/bin/sh\necho 'cloudflared version 2026.1.0 (built 2026-01-01)'\n" });
+  ({ mock, Client } = panel);
 });
 
-after(async () => {
-  serverProcess?.kill("SIGTERM");
-  await new Promise((resolve) => mock?.server.close(resolve));
-  if (workDir) fs.rmSync(workDir, { recursive: true, force: true });
-});
+after(() => panel?.close());
 
 test("anonymous /api/auth/me does not leak the Cloudflare account or config", async () => {
   const res = await new Client().request("GET", "/api/auth/me");
@@ -169,6 +76,7 @@ test("import normalizes mappings and matches existing tunnels by name", async ()
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.equal(res.data.updated, 1);
   assert.equal(res.data.created, 0);
+  assert.equal(res.data.skippedRoutes, 1);
   assert.equal(mock.state.tunnels.length, before);
   const staging = mock.state.tunnels.find((t) => t.name === "staging-api");
   assert.deepEqual(staging.ingress, [{ hostname: "api.example.com", service: "http://localhost:9000" }]);
@@ -187,7 +95,7 @@ test("API errors are JSON, including unknown routes and malformed bodies", async
 
 test("same-origin check accepts an HTTPS proxy origin for the same host", async () => {
   const client = await new Client().login();
-  const host = new URL(baseUrl).host;
+  const host = new URL(panel.baseUrl).host;
   const res = await client.request(
     "POST",
     "/api/tunnels/33333333-3333-4333-8333-333333333333/origin-test",

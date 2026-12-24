@@ -9,6 +9,7 @@ const {
   hashPassword,
   isEncryptedPayload
 } = require("./crypto-utils");
+const { writeFileAtomic } = require("./file-utils");
 
 const CONFIG_PATH = path.resolve(process.cwd(), process.env.CONFIG_PATH || "config.json");
 const CONFIG_TEMPLATE_PATH = path.resolve(process.cwd(), "config.example.json");
@@ -19,6 +20,7 @@ const SECRET_KEY_PLACEHOLDERS = new Set([
 ]);
 
 let didWarnAboutDirectoryConfigPath = false;
+let lastChange = Promise.resolve();
 
 async function resolveConfigFilePath() {
   const stat = await fs.stat(CONFIG_PATH).catch((error) => {
@@ -62,28 +64,47 @@ async function ensureConfigFile() {
 
   if (!exists) {
     const template = await loadTemplateConfig();
-    await fs.writeFile(configFilePath, `${JSON.stringify(template, null, 2)}\n`, "utf8");
+    await writeFileAtomic(configFilePath, `${JSON.stringify(template, null, 2)}\n`);
   }
 
   return configFilePath;
 }
 
 async function readConfig() {
+  await lastChange;
   const configFilePath = await ensureConfigFile();
   const raw = await fs.readFile(configFilePath, "utf8");
   return JSON.parse(raw);
 }
 
-async function writeConfig(config) {
-  const configFilePath = await ensureConfigFile();
-  await fs.writeFile(configFilePath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+/**
+ * Applies `change` to the config file and returns the result. Changes run one
+ * after another, so none of them starts from a copy another one is replacing.
+ */
+function updateConfig(change) {
+  const result = lastChange.then(async () => {
+    const configFilePath = await ensureConfigFile();
+    const [raw, { mode }] = await Promise.all([fs.readFile(configFilePath, "utf8"), fs.stat(configFilePath)]);
+    const config = JSON.parse(raw);
+    const before = JSON.stringify(config);
+    change(config);
+    if (JSON.stringify(config) !== before) {
+      await writeFileAtomic(configFilePath, `${JSON.stringify(config, null, 2)}\n`, { mode: mode & 0o777 });
+    }
+    return config;
+  });
+  lastChange = result.catch(() => null);
+  return result;
 }
 
-async function ensureConfig() {
-  const config = await readConfig();
+function fillInDefaults(config) {
+  config.cloudflare = config.cloudflare || {};
+  config.cloudflared = config.cloudflared || {};
+  config.auth = config.auth || {};
+  config.server = config.server || {};
 
   if (
-    !config.auth?.sessionSecret ||
+    !config.auth.sessionSecret ||
     config.auth.sessionSecret === SESSION_SECRET_PLACEHOLDER
   ) {
     config.auth.sessionSecret = crypto.randomBytes(32).toString("hex");
@@ -96,11 +117,6 @@ async function ensureConfig() {
     config.crypto = config.crypto || {};
     config.crypto.secretKey = crypto.randomBytes(32).toString("hex");
   }
-
-  config.cloudflare = config.cloudflare || {};
-  config.cloudflared = config.cloudflared || {};
-  config.auth = config.auth || {};
-  config.server = config.server || {};
 
   delete config.cloudflared.runToken;
   delete config.cloudflared.metricsPort;
@@ -126,9 +142,10 @@ async function ensureConfig() {
     );
     delete config.cloudflare.accountId;
   }
+}
 
-  await writeConfig(config);
-  return config;
+function ensureConfig() {
+  return updateConfig(fillInDefaults);
 }
 
 async function getPublicConfig() {
@@ -168,30 +185,29 @@ async function getCloudflareCredentials() {
 }
 
 async function updateCloudflareCredentials({ accountId, apiToken }) {
-  const config = await readConfig();
-  if (typeof accountId === "string" && accountId.trim()) {
-    config.cloudflare.encryptedAccountId = encryptText(
-      config.crypto.secretKey,
-      accountId.trim()
-    );
-    delete config.cloudflare.accountId;
-  }
+  await updateConfig((config) => {
+    if (typeof accountId === "string" && accountId.trim()) {
+      config.cloudflare.encryptedAccountId = encryptText(
+        config.crypto.secretKey,
+        accountId.trim()
+      );
+      delete config.cloudflare.accountId;
+    }
 
-  if (typeof apiToken === "string" && apiToken.trim()) {
-    config.cloudflare.encryptedApiToken = encryptText(
-      config.crypto.secretKey,
-      apiToken.trim()
-    );
-  }
-
-  await writeConfig(config);
+    if (typeof apiToken === "string" && apiToken.trim()) {
+      config.cloudflare.encryptedApiToken = encryptText(
+        config.crypto.secretKey,
+        apiToken.trim()
+      );
+    }
+  });
 }
 
 async function updateAuthPassword(newPassword) {
-  const config = await readConfig();
-  config.auth.passwordSalt = crypto.randomBytes(16).toString("hex");
-  config.auth.passwordHash = hashPassword(newPassword, config.auth.passwordSalt);
-  await writeConfig(config);
+  await updateConfig((config) => {
+    config.auth.passwordSalt = crypto.randomBytes(16).toString("hex");
+    config.auth.passwordHash = hashPassword(newPassword, config.auth.passwordSalt);
+  });
 }
 
 module.exports = {
@@ -201,6 +217,5 @@ module.exports = {
   getPublicConfig,
   readConfig,
   updateAuthPassword,
-  updateCloudflareCredentials,
-  writeConfig
+  updateCloudflareCredentials
 };

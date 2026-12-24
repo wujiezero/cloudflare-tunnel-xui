@@ -55,9 +55,5 @@ export function useTheme() {
     applyTheme();
   }
 
-  function cycleThemeMode() {
-    setThemeMode(MODES[(MODES.indexOf(state.mode) + 1) % MODES.length]);
-  }
-
-  return { state, setThemeMode, cycleThemeMode, initTheme: init };
+  return { state, setThemeMode };
 }

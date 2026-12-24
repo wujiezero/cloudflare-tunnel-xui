@@ -5,13 +5,13 @@ const routes = [
   {
     path: "/dashboard",
     name: "dashboard",
-    meta: { title: "首页", subtitle: "Tunnel 与连接器运行总览" },
+    meta: { title: "首页" },
     component: () => import("../views/DashboardView.vue")
   },
   {
     path: "/tunnels",
     name: "tunnels",
-    meta: { title: "Tunnels", subtitle: "创建、配置并运行 Cloudflare Tunnel" },
+    meta: { title: "Tunnels" },
     component: () => import("../views/TunnelListView.vue")
   },
   {
@@ -29,13 +29,13 @@ const routes = [
   {
     path: "/settings",
     name: "settings",
-    meta: { title: "配置", subtitle: "API 凭据、权限校验与账户安全" },
+    meta: { title: "配置" },
     component: () => import("../views/SettingsView.vue")
   },
   {
     path: "/about",
     name: "about",
-    meta: { title: "运行说明", subtitle: "使用流程与常见问题" },
+    meta: { title: "运行说明" },
     component: () => import("../views/AboutView.vue")
   },
   { path: "/:pathMatch(.*)*", redirect: "/dashboard" }
@@ -59,6 +59,7 @@ const router = createRouter({
   // otherwise start each page at the top (query-only changes keep position).
   scrollBehavior(to, from, savedPosition) {
     if (savedPosition) return savedPosition;
+    if (to.hash) return { el: to.hash, top: 72 }; // clear of the phone's top bar
     if (to.path === from.path) return false;
     return { top: 0 };
   }
